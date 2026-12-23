@@ -1,6 +1,6 @@
 ---
 name: use-sangkar-mcp
-description: Use Sangkar MCP or CLI to inspect callers, callees, dependencies, change impact, and test gaps. Use it to check claims that code is absent or unused, or to prepare a new Git linked worktree for queries.
+description: Use Sangkar MCP or CLI before grep for code relationships — where X is used or called, what X calls or depends on, what breaks if X changes, what a diff touches, and which tests cover it. Use it to check claims that code is absent or unused, or to prepare a new Git linked worktree for queries.
 license: MIT
 compatibility: Requires the Sangkar MCP server or the sangkar CLI. Native builds support Linux x64 (glibc 2.35+) and Windows 10/11 x64. No native macOS build. Only the launcher shim requires Node.js 18+.
 ---
@@ -14,14 +14,15 @@ Use the graph to find relationships. Read the original files before editing or m
 1. Target the checkout that contains the code you are working on. Keep the same target for every call.
    - **MCP:** Pass `repo` as the registered checkout's absolute path, its unique registered basename, or the absolute path of a linked worktree of a registered checkout. With no `repo`, the server uses its configured `--repo-root`, an exact match for its working directory, or the sole registered checkout, in that order. An explicit `repo` that cannot be resolved never falls back. Do not pass `project`.
    - **CLI:** Pass `--repo-root <path>` to target the checkout directly, even if it is not registered. Do not combine it with `--repo`; the latter takes precedence on queries.
-2. Call `status` for that checkout before the first graph query. Verify `status: ok`, `payload.project.root` matches the intended checkout, `read_status.stale: false` with no `stale_reason`, and `coverage.complete: true` when the answer must be exact. Recheck after edits before using graph results for final verification.
-3. If the graph is missing or stale, follow [Prepare a missing or stale index](#prepare-a-missing-or-stale-index). For other failures, see [Handle errors](#4-handle-errors).
+2. Start with the query itself; every answer carries `read_status` and `coverage`, so a separate `status` call first is not needed. Check `read_status.stale: false` with no `stale_reason` on each answer. A graph that belongs to another checkout is refused as `wrong_project_db`, and a moved root is served with `stale_reason: "root_mismatch"`.
+3. Call `status` only before claiming that something is absent or unused (see [Before claiming absence or a test gap](#before-claiming-absence-or-a-test-gap)), or when an answer reports `read_status.stale: true`, a `stale_reason`, or `bootstrapping`. Then verify `status: ok`, `payload.project.root` matches the intended checkout, and `coverage.complete: true` when the answer must be exact.
+4. If the graph is missing or stale, follow [Prepare a missing or stale index](#prepare-a-missing-or-stale-index). For other failures, see [Handle errors](#4-handle-errors).
 
 ### Prepare a missing or stale index
 
 A linked Git worktree has its own graph. Never copy, symlink, or query another checkout's index as a substitute. A read is answered only from the target checkout's own graph: it never starts a watcher, never indexes, and never falls back to a relative's graph. The daemon watches registered checkouts and, without registering them, the verified linked worktrees it derives from a watched checkout. On a checkout with no graph, `status` reports the cold `bootstrapping` state and builds nothing.
 
-| Result from `status` | Action |
+| Answer from any tool | Action |
 |---|---|
 | `status: bootstrapping` or `read_status.stale: true`, with a daemon-started watcher expected to publish or an index run known to be active | Retry `status` on that explicit checkout (`repo`, `--repo-root`, `--data-dir`) while the run finishes. Do not start `index` to hurry it: that duplicates the daemon's run, or meets its writer lock (`index_locked`). Honor `error.retry_after_ms` if present; the hint alone does not prove a watcher exists. |
 | `status: bootstrapping` or `read_status.stale: true`, with no daemon or refresh expected | Run `index` for that checkout, then call `status` again. Use `index` for a missing graph, refresh, or repair, not for routine queries. |
