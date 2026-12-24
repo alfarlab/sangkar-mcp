@@ -460,6 +460,13 @@ sangkar <tool> [arguments] [global flags] — the name is the first token that i
   index` has two of its own, because it is the worker rather than a tool call: `2` when nothing
   changed and there was nothing to publish, `75` when another indexer holds the lock.
 
+## Acknowledgements
+
+Sangkar thanks these projects as an inspiration and reference:
+
+- [codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp)
+- [code-review-graph](https://github.com/tirth8205/code-review-graph)
+
 ## License
 
 MIT — see [LICENSE](LICENSE). The grant covers the package as published, including the migration SQL
