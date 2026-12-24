@@ -1176,3 +1176,154 @@ fn a_later_publish_reports_the_cycle_an_earlier_one_did_not() {
         assert_eq!(in_cycle, 1, "{qn} is in the closed ring");
     }
 }
+
+fn add_python_file(conn: &Conn, path: &str) -> i64 {
+    conn.connection()
+        .execute(
+            "INSERT INTO file (path, language, sha256, size, line_count, parse_status,
+             indexed_generation) VALUES (?1, 'python', ?2, 120, 9, 'ok', 'g-0')
+             ON CONFLICT(path) DO UPDATE SET sha256 = excluded.sha256",
+            params![path, "b".repeat(64)],
+        )
+        .expect("write the Python file row");
+    conn.connection()
+        .query_row("SELECT id FROM file WHERE path = ?1", [path], |row| {
+            row.get::<_, i64>(0)
+        })
+        .expect("read the Python file id")
+}
+
+fn add_node_with_props(
+    conn: &Conn,
+    file_id: i64,
+    kind: &str,
+    name: &str,
+    qn: &str,
+    props: &str,
+) -> i64 {
+    conn.connection()
+        .query_row(
+            "INSERT INTO node (file_id, kind, name, qn, start_line, end_line, props)
+             VALUES (?1, ?2, ?3, ?4, 1, 3, ?5) RETURNING id",
+            params![file_id, kind, name, qn, props],
+            |row| row.get::<_, i64>(0),
+        )
+        .expect("write the node row with props")
+}
+
+/// `(is_entry, reachable_count)` for the node at `qn`, keeping the `NULL` visible.
+fn entry_metrics_of(conn: &Conn, qualified_name: &str) -> (i64, Option<i64>) {
+    conn.connection()
+        .query_row(
+            "SELECT m.is_entry, m.reachable_count FROM node_metrics m
+             JOIN node n ON n.id = m.node_id WHERE n.qn = ?1",
+            [qualified_name],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read one node's entry metrics")
+}
+
+#[test]
+fn a_decorated_python_handler_is_an_entry_point_with_its_reachable_count() {
+    let (_dir, path) = migrated("entry-points");
+    let conn = handle(&path);
+    let file = add_python_file(&conn, "src/app.py");
+    let handler = add_node_with_props(
+        &conn,
+        file,
+        "function",
+        "handler",
+        "src/app.py::handler",
+        r#"{"decorators":["router.get(\"/x\")"]}"#,
+    );
+    let a = add_node(&conn, file, "function", "a", "src/app.py::a", false);
+    let b = add_node(&conn, file, "function", "b", "src/app.py::b", false);
+    add_edge(&conn, file, "calls", handler, a, 2);
+    add_edge(&conn, file, "calls", a, b, 3);
+    conn.close().expect("close the handle");
+
+    publish(&path, &input("g1", "full"));
+
+    let conn = handle(&path);
+    assert_eq!(entry_metrics_of(&conn, "src/app.py::handler"), (1, Some(2)));
+    assert_eq!(entry_metrics_of(&conn, "src/app.py::a"), (0, None));
+    assert_eq!(entry_metrics_of(&conn, "src/app.py::b"), (0, None));
+}
+
+#[test]
+fn a_cache_get_decorator_on_a_typescript_file_is_ignored() {
+    let (_dir, path) = migrated("entry-ts");
+    let conn = handle(&path);
+    let file = add_file(&conn, "src/cache.ts");
+    let cached = add_node_with_props(
+        &conn,
+        file,
+        "function",
+        "cached",
+        "src/cache.ts::cached",
+        r#"{"decorators":["cache.get"]}"#,
+    );
+    let target = add_node(
+        &conn,
+        file,
+        "function",
+        "target",
+        "src/cache.ts::target",
+        false,
+    );
+    add_edge(&conn, file, "calls", cached, target, 2);
+    conn.close().expect("close the handle");
+
+    publish(&path, &input("g1", "full"));
+
+    let conn = handle(&path);
+    assert_eq!(entry_metrics_of(&conn, "src/cache.ts::cached"), (0, None));
+}
+
+#[test]
+fn a_calls_cycle_terminates_and_excludes_the_entry_from_its_count() {
+    let (_dir, path) = migrated("entry-cycle");
+    let conn = handle(&path);
+    let file = add_python_file(&conn, "src/cycles.py");
+    let a = add_node_with_props(
+        &conn,
+        file,
+        "function",
+        "a",
+        "src/cycles.py::a",
+        r#"{"decorators":["app.route(\"/cycle\")"]}"#,
+    );
+    let b = add_node(&conn, file, "function", "b", "src/cycles.py::b", false);
+    add_edge(&conn, file, "calls", a, b, 2);
+    add_edge(&conn, file, "calls", b, a, 3);
+    conn.close().expect("close the handle");
+
+    publish(&path, &input("g1", "full"));
+
+    let conn = handle(&path);
+    assert_eq!(entry_metrics_of(&conn, "src/cycles.py::a"), (1, Some(1)));
+    assert_eq!(entry_metrics_of(&conn, "src/cycles.py::b"), (0, None));
+}
+
+#[test]
+fn an_undecorated_function_has_is_entry_zero_and_null_reachable_count() {
+    let (_dir, path) = migrated("entry-plain");
+    let conn = handle(&path);
+    let file = add_python_file(&conn, "src/plain.py");
+    let plain = add_node(
+        &conn,
+        file,
+        "function",
+        "plain",
+        "src/plain.py::plain",
+        false,
+    );
+    let leaf = add_node(&conn, file, "function", "leaf", "src/plain.py::leaf", false);
+    add_edge(&conn, file, "calls", plain, leaf, 2);
+    conn.close().expect("close the handle");
+
+    publish(&path, &input("g1", "full"));
+
+    let conn = handle(&path);
+    assert_eq!(entry_metrics_of(&conn, "src/plain.py::plain"), (0, None));
+}

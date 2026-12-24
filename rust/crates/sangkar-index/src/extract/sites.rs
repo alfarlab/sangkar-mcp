@@ -18,11 +18,11 @@
 
 use tree_sitter::Node;
 
-use crate::lang::types::LangRow;
+use crate::lang::types::{LangId, LangRow};
 
 use super::{
     CHAIN_TYPES, Declared, Extractor, NAME_TYPES, RawEdge, Role, Scope, UnresolvedSite, callee_of,
-    clean, is_decorator_type, line_of, name_chain, split_qualified, text_of, text_or_null,
+    clean, is_decorator_type, line_of, name_chain, split_qualified, text_of, text_or_null, unquote,
 };
 
 /// Argument/parenthesis containers, shared by call arguments and decorator arguments.
@@ -87,8 +87,12 @@ pub(super) fn visit<'tree>(
     extract: &mut Extractor<'_>,
     node: Node<'tree>,
     scope: &Scope<'tree>,
+    inner: &Scope<'tree>,
     declared: Declared,
 ) {
+    if extract.spec.id == LangId::Python {
+        record_type_facts(extract, node, scope, inner, declared);
+    }
     match declared {
         Declared::Declaration | Declared::Import { call: false } => {}
         Declared::Import { call: true } => emit_call(extract, node, scope),
@@ -325,4 +329,246 @@ fn site_values<'tree>(node: Node<'tree>, site: &str) -> Vec<Node<'tree>> {
 fn named_children<'tree>(node: Node<'tree>) -> Vec<Node<'tree>> {
     let mut cursor = node.walk();
     node.named_children(&mut cursor).collect()
+}
+
+/// Python annotations and assignments are the only source of receiver types: a parameter annotation
+/// belongs to its function, while a class-level annotation or a method's `self` assignment belongs
+/// to the enclosing class.
+fn record_type_facts(
+    extract: &mut Extractor<'_>,
+    node: Node<'_>,
+    scope: &Scope<'_>,
+    inner: &Scope<'_>,
+    declared: Declared,
+) {
+    let kind = node.kind();
+    if declared == Declared::Declaration
+        && inner.parent.id() == node.id()
+        && extract.spec.function_types.contains(&kind)
+    {
+        if scope.parent_role == Role::Class {
+            extract
+                .method_classes
+                .insert(node.id(), scope.parent_qn.clone());
+        }
+        if let Some(parameters) = node.child_by_field_name("parameters") {
+            record_parameters(extract, parameters, &inner.parent_qn);
+        }
+    }
+    if kind == "assignment" {
+        record_assignment(extract, node, scope);
+    }
+}
+
+fn record_parameters(extract: &mut Extractor<'_>, parameters: Node<'_>, function_qn: &str) {
+    for child in named_children(parameters) {
+        let Some(annotation) = child.child_by_field_name("type") else {
+            continue;
+        };
+        let Some(name) = parameter_name(child, extract.source) else {
+            continue;
+        };
+        let Some(type_name) = type_name_of(annotation, extract.source, 0) else {
+            continue;
+        };
+        extract.record_param(function_qn, &name, &type_name);
+    }
+}
+
+fn parameter_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+    if let Some(name) = node.child_by_field_name("name") {
+        return text_or_null(clean(&text_of(source, name)));
+    }
+    let annotation = node.child_by_field_name("type");
+    for child in named_children(node) {
+        if annotation.is_some_and(|annotation| annotation.id() == child.id()) {
+            continue;
+        }
+        match child.kind() {
+            "identifier" => return text_or_null(clean(&text_of(source, child))),
+            "list_splat_pattern" | "dictionary_splat_pattern" => {
+                let identifiers: Vec<Node<'_>> = named_children(child)
+                    .into_iter()
+                    .filter(|inner| inner.kind() == "identifier")
+                    .collect();
+                if let [only] = identifiers.as_slice() {
+                    return text_or_null(clean(&text_of(source, *only)));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn record_assignment(extract: &mut Extractor<'_>, node: Node<'_>, scope: &Scope<'_>) {
+    let Some(left) = node.child_by_field_name("left") else {
+        return;
+    };
+    let annotation = node.child_by_field_name("type");
+    if scope.parent_role == Role::Class {
+        if left.kind() != "identifier" {
+            return;
+        }
+        let Some(type_name) = annotation.and_then(|node| type_name_of(node, extract.source, 0))
+        else {
+            return;
+        };
+        let name = clean(&text_of(extract.source, left));
+        if !name.is_empty() {
+            extract.record_attr(&scope.parent_qn, &name, &type_name);
+        }
+        return;
+    }
+    if scope.parent_role != Role::Function {
+        return;
+    }
+    let Some(class_qn) = extract.method_classes.get(&scope.parent.id()).cloned() else {
+        return;
+    };
+    let Some(attr) = self_attr(left, extract.source) else {
+        return;
+    };
+    let type_name = if let Some(annotation) = annotation {
+        type_name_of(annotation, extract.source, 0)
+    } else if let Some(right) = node.child_by_field_name("right") {
+        call_type_name(right, extract.source)
+    } else {
+        None
+    };
+    if let Some(type_name) = type_name {
+        extract.record_attr(&class_qn, &attr, &type_name);
+    }
+}
+
+fn self_attr(left: Node<'_>, source: &[u8]) -> Option<String> {
+    if left.kind() != "attribute" {
+        return None;
+    }
+    let object = left.child_by_field_name("object")?;
+    if object.kind() != "identifier" || clean(&text_of(source, object)) != "self" {
+        return None;
+    }
+    let attribute = left.child_by_field_name("attribute")?;
+    if attribute.kind() != "identifier" {
+        return None;
+    }
+    text_or_null(clean(&text_of(source, attribute)))
+}
+
+fn call_type_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+    if node.kind() != "call" {
+        return None;
+    }
+    let function = node.child_by_field_name("function")?;
+    let name = name_chain(function, source)?;
+    is_dotted_identifier(&name).then_some(name)
+}
+
+fn type_name_of(node: Node<'_>, source: &[u8], depth: u8) -> Option<String> {
+    if depth > 8 {
+        return None;
+    }
+    match node.kind() {
+        "identifier" => {
+            let name = clean(&text_of(source, node));
+            is_dotted_identifier(&name).then_some(name)
+        }
+        "attribute" | "dotted_name" => {
+            let name = name_chain(node, source)?;
+            is_dotted_identifier(&name).then_some(name)
+        }
+        "member_type" => {
+            let name = clean(&text_of(source, node));
+            is_dotted_identifier(&name).then_some(name)
+        }
+        "string" => {
+            let name = unquote(&text_of(source, node));
+            is_dotted_identifier(&name).then_some(name)
+        }
+        "type" => match named_children(node).as_slice() {
+            [only] => type_name_of(*only, source, depth + 1),
+            _ => None,
+        },
+        "generic_type" => optional_generic_inner(node, source)
+            .and_then(|inner| type_name_of(inner, source, depth + 1)),
+        "subscript" => optional_type_inner(node, source)
+            .and_then(|inner| type_name_of(inner, source, depth + 1)),
+        "binary_operator" | "union_type" => union_with_none(node, source, depth),
+        _ => None,
+    }
+}
+
+fn is_optional_base(name: &str) -> bool {
+    is_dotted_identifier(name) && name.rsplit('.').next() == Some("Optional")
+}
+
+fn optional_generic_inner<'tree>(node: Node<'tree>, source: &[u8]) -> Option<Node<'tree>> {
+    let children = named_children(node);
+    let [base, parameters] = children.as_slice() else {
+        return None;
+    };
+    if parameters.kind() != "type_parameter" {
+        return None;
+    }
+    let base = name_chain(*base, source)?;
+    if !is_optional_base(&base) {
+        return None;
+    }
+    match named_children(*parameters).as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    }
+}
+
+fn optional_type_inner<'tree>(node: Node<'tree>, source: &[u8]) -> Option<Node<'tree>> {
+    let value = node.child_by_field_name("value")?;
+    let callee = name_chain(value, source)?;
+    if !is_optional_base(&callee) {
+        return None;
+    }
+    let children = named_children(node);
+    if children.len() != 2 {
+        return None;
+    }
+    children.into_iter().find(|child| child.id() != value.id())
+}
+
+fn union_with_none(node: Node<'_>, source: &[u8], depth: u8) -> Option<String> {
+    let (left, right) = if node.kind() == "binary_operator" {
+        let operator = node.child_by_field_name("operator")?;
+        if clean(&text_of(source, operator)) != "|" {
+            return None;
+        }
+        (
+            node.child_by_field_name("left")?,
+            node.child_by_field_name("right")?,
+        )
+    } else {
+        match named_children(node).as_slice() {
+            [left, right] => (*left, *right),
+            _ => return None,
+        }
+    };
+    match (is_none_type(left, source), is_none_type(right, source)) {
+        (true, false) => type_name_of(right, source, depth + 1),
+        (false, true) => type_name_of(left, source, depth + 1),
+        _ => None,
+    }
+}
+
+fn is_none_type(node: Node<'_>, source: &[u8]) -> bool {
+    node.kind() == "none"
+        || (node.kind() == "identifier" && clean(&text_of(source, node)) == "None")
+}
+
+fn is_dotted_identifier(text: &str) -> bool {
+    !text.is_empty()
+        && text.split('.').all(|part| {
+            let mut chars = part.chars();
+            chars
+                .next()
+                .is_some_and(|first| first == '_' || first.is_alphabetic())
+                && chars.all(|ch| ch == '_' || ch.is_alphanumeric())
+        })
 }

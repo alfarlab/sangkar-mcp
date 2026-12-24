@@ -31,11 +31,18 @@
 //! (`summary`, `expand`) publishes as `not_indexed_total`, so a narrow scope cannot understate what
 //! the repository never read.
 
+use std::collections::BTreeMap;
+
 use sangkar_core::envelope::{Coverage, NotIndexedEntry, TestCensus, TotalRelation};
 use sangkar_core::errors::AppError;
-use sangkar_core::paths::is_under_prefix;
-use sangkar_store::read::coverage::{IndexedFileRow, PathCoverage, UnresolvedRef};
+use sangkar_core::paths::{is_under_prefix, normalize_rel};
+use sangkar_store::read::coverage::{IndexedFileRow, PathCoverage, SkippedPathRow, UnresolvedRef};
 use sangkar_store::read::reader::GraphReader;
+
+/// The number of skipped paths in one directory and reason bucket at which the directory is reported
+/// as a single grouped row instead of one row per file. Three keeps a one- or two-file directory
+/// legible while collapsing noisy trees such as `.ppm/` into one line.
+pub const NOT_INDEXED_GROUP_MIN: usize = 3;
 
 /// What a query is about. `paths` are repo-relative prefixes, `generation` is the generation the
 /// answer will be served from, and `stale` is the freshness verdict of that generation against the
@@ -221,10 +228,7 @@ pub fn assemble(
         skipped: skipped.len() as u64,
         failed: failed as u64,
         unresolved_edges: unresolved.len() as u64,
-        not_indexed: skipped
-            .iter()
-            .map(|row| NotIndexedEntry::new(row.path.clone(), row.reason.clone()))
-            .collect(),
+        not_indexed: group_not_indexed(skipped, scope.paths.as_deref()),
         tests,
     };
     let relation = if complete && unresolved.is_empty() && fresh {
@@ -238,4 +242,71 @@ pub fn assemble(
         relation,
         not_indexed_total,
     })
+}
+
+/// The most specific scope prefix a selected row lives under; the repository root for a repo-wide
+/// request. The prefix must be normalised because `is_under_prefix` normalises it before comparing.
+fn scope_prefix_for(path: &str, scope_prefixes: Option<&[String]>) -> String {
+    scope_prefixes.map_or_else(String::new, |prefixes| {
+        prefixes
+            .iter()
+            .filter(|prefix| is_under_prefix(path, prefix))
+            .map(|prefix| normalize_rel(prefix))
+            .max_by(|left, right| left.len().cmp(&right.len()).then_with(|| right.cmp(left)))
+            .unwrap_or_default()
+    })
+}
+
+/// Collapses noisy directories into one counted row while leaving sparse directories and paths that
+/// sit directly in the scope's prefix as file rows. `skipped` is computed from the original rows, so
+/// grouping changes the list's shape and never its arithmetic.
+fn group_not_indexed(
+    rows: Vec<SkippedPathRow>,
+    scope_prefixes: Option<&[String]>,
+) -> Vec<NotIndexedEntry> {
+    let mut buckets: BTreeMap<(String, String, String), Vec<SkippedPathRow>> = BTreeMap::new();
+    let mut entries: Vec<NotIndexedEntry> = Vec::new();
+
+    for row in rows {
+        let prefix = scope_prefix_for(&row.path, scope_prefixes);
+        let remainder = if prefix.is_empty() {
+            Some(row.path.as_str())
+        } else {
+            row.path
+                .strip_prefix(&prefix)
+                .and_then(|rest| rest.strip_prefix('/'))
+        };
+        let Some(remainder) = remainder.filter(|rest| rest.contains('/')) else {
+            entries.push(NotIndexedEntry::new(row.path.clone(), row.reason.clone()));
+            continue;
+        };
+        let segment = remainder.split('/').next().unwrap_or_default().to_owned();
+        buckets
+            .entry((prefix, segment, row.reason.clone()))
+            .or_default()
+            .push(row);
+    }
+
+    for ((prefix, segment, reason), rows) in buckets {
+        if rows.len() >= NOT_INDEXED_GROUP_MIN {
+            let count = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+            let dir = if prefix.is_empty() {
+                segment
+            } else {
+                format!("{prefix}/{segment}")
+            };
+            entries.push(NotIndexedEntry::group(dir, reason, count));
+        } else {
+            for row in rows {
+                entries.push(NotIndexedEntry::new(row.path, row.reason));
+            }
+        }
+    }
+
+    entries.sort_by(|left, right| {
+        left.path
+            .cmp(&right.path)
+            .then_with(|| left.reason.cmp(&right.reason))
+    });
+    entries
 }

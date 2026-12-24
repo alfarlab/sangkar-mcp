@@ -7,10 +7,10 @@
 //!
 //! The candidates are the payload's own arrays and the one envelope-level list,
 //! `coverage.not_indexed`: a large skip list is part of the answer's size, so it has to be cuttable
-//! or the ceiling is unenforceable. Payload lists go first because they are the answer; coverage is
-//! the explanation of it. Trimming coverage keeps the arithmetic honest — `coverage.skipped` stays
-//! the exact count, `coverage.complete` stays false, and the paths the payload answers about are
-//! pinned to the last pass — so a shortened list still reads "15 of 80 shown".
+//! or the ceiling is unenforceable. Unpinned coverage rows go first because they explain the answer
+//! rather than being it; payload slots keep a one-row floor before their last rows go, and paths the
+//! payload answers about are pinned to the final pass — so a shortened list still reads "15 of 80
+//! shown" while the answer keeps its shape.
 //!
 //! Measurement is one compact-JSON serialisation of the whole envelope through `serde_json::Value`,
 //! which is also the value that is returned: what is measured and what is emitted cannot drift.
@@ -73,6 +73,74 @@ struct Slot {
 struct DropPlan {
     count: usize,
     saved: u64,
+}
+
+/// What a single `emit_paged` call dropped, by location, so a paged caller can advance its
+/// position by its own list's count rather than by every trimmed row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Drops {
+    coverage: usize,
+    slots: Vec<(String, usize)>,
+}
+
+impl Drops {
+    /// How many rows left the payload array at `pointer` (a JSON pointer below `payload`).
+    #[must_use]
+    pub fn in_slot(&self, pointer: &str) -> usize {
+        self.slots
+            .iter()
+            .find(|(key, _)| key == pointer)
+            .map_or(0, |(_, count)| *count)
+    }
+
+    /// Every dropped row, payload and coverage together.
+    #[must_use]
+    pub fn total(&self) -> usize {
+        self.coverage + self.slots.iter().map(|(_, count)| count).sum::<usize>()
+    }
+
+    fn record_slot(&mut self, pointer: &str, count: usize) {
+        if count == 0 {
+            return;
+        }
+        if let Some((_, total)) = self.slots.iter_mut().find(|(key, _)| key == pointer) {
+            *total += count;
+        } else {
+            self.slots.push((pointer.to_owned(), count));
+        }
+    }
+
+    fn record_coverage(&mut self, count: usize) {
+        self.coverage += count;
+    }
+
+    fn absorb(&mut self, other: &Drops) {
+        self.coverage += other.coverage;
+        for (pointer, count) in &other.slots {
+            self.record_slot(pointer, *count);
+        }
+    }
+}
+
+/// JSON pointer of a slot path below `payload`, RFC 6901 escaping included.
+fn pointer_of(path: &[Step]) -> String {
+    let mut pointer = String::new();
+    for step in path {
+        pointer.push('/');
+        match step {
+            Step::Key(key) => {
+                for ch in key.chars() {
+                    match ch {
+                        '~' => pointer.push_str("~0"),
+                        '/' => pointer.push_str("~1"),
+                        _ => pointer.push(ch),
+                    }
+                }
+            }
+            Step::Index(index) => pointer.push_str(&index.to_string()),
+        }
+    }
+    pointer
 }
 
 /// Compact-JSON length of any serialisable value.
@@ -167,13 +235,15 @@ fn not_indexed_of(draft: &mut Value) -> Option<&mut Vec<Value>> {
 /// How many tail items have to go to free `excess` bytes, and what that frees.
 ///
 /// The sizes come from the list itself, so this is one pass over the items being dropped rather than
-/// a re-serialisation of the whole envelope per removed row.
-fn plan_tail_drop(items: &[Value], excess: i64) -> DropPlan {
+/// a re-serialisation of the whole envelope per removed row. At most `max_count` items leave, which
+/// is how the payload stages enforce their one-row floor.
+fn plan_tail_drop(items: &[Value], excess: i64, max_count: usize) -> DropPlan {
     let sizes = item_sizes(items);
     let floor = list_bytes(&sizes) - EMPTY_LIST_BYTES;
+    let limit = max_count.min(sizes.len());
     let mut saved = 0_u64;
     let mut count = 0_usize;
-    while count < sizes.len() && (saved as i64) < excess {
+    while count < limit && (saved as i64) < excess {
         // A removed item takes the comma that separated it from its predecessor with it.
         saved += sizes[sizes.len() - 1 - count] + 1;
         count += 1;
@@ -192,15 +262,16 @@ fn apply_tail_drop(root: &mut Value, path: &[Step], count: usize) {
     }
 }
 
-/// Trims `coverage.not_indexed` from the low-path end.
+/// Trims `coverage.not_indexed` from the low-path end for one pin class.
 ///
-/// An entry whose path the payload already answers about is pinned to the last pass, so a request
-/// that touched a skipped path keeps its reason. Pinned entries are only dropped when the clamped
-/// ones cannot pay for the cut at all — the budget is the one guarantee that outranks them.
+/// An entry whose path the payload already answers about is pinned to the final pass, so a request
+/// that touched a skipped path keeps its reason. `pinned_pass` selects which class this call may
+/// take: `false` removes unpinned rows only, `true` the pinned rows once nothing else can pay.
 fn trim_coverage_tail(
     items: &mut Vec<Value>,
     excess: i64,
     pinned: &std::collections::HashSet<String>,
+    pinned_pass: bool,
 ) -> DropPlan {
     let sizes = item_sizes(items);
     let floor = list_bytes(&sizes) - EMPTY_LIST_BYTES;
@@ -208,25 +279,17 @@ fn trim_coverage_tail(
     let mut saved = 0_u64;
     let mut count = 0_usize;
 
-    for pinned_pass in [false, true] {
-        let mut cursor = sizes.len();
-        while cursor > 0 && (saved as i64) < excess {
-            cursor -= 1;
-            if cut[cursor] {
-                continue;
-            }
-            let path = items[cursor].get("path").and_then(Value::as_str);
-            let is_pinned = path.is_some_and(|path| pinned.contains(path));
-            if is_pinned != pinned_pass {
-                continue;
-            }
-            cut[cursor] = true;
-            saved += sizes[cursor] + 1;
-            count += 1;
+    let mut cursor = sizes.len();
+    while cursor > 0 && (saved as i64) < excess {
+        cursor -= 1;
+        let path = items[cursor].get("path").and_then(Value::as_str);
+        let is_pinned = path.is_some_and(|path| pinned.contains(path));
+        if is_pinned != pinned_pass {
+            continue;
         }
-        if (saved as i64) >= excess {
-            break;
-        }
+        cut[cursor] = true;
+        saved += sizes[cursor] + 1;
+        count += 1;
     }
 
     if count > 0 {
@@ -274,35 +337,70 @@ fn paths_answered_by(value: &Value) -> std::collections::HashSet<String> {
     seen
 }
 
-/// One target-driven pass: free `excess` bytes by cutting ranked payload lists first (the largest
-/// one, lowest-ranked tail item first), then the envelope-level coverage explanation.
+/// One target-driven pass: free `excess` bytes in four ordered stages — unpinned coverage rows,
+/// every payload list down to one row (largest list first), the remaining payload lists' last rows
+/// in ranked order, and only then pinned coverage rows.
 ///
-/// Lists are cut parents-before-children because a parent's serialised size always contains its
-/// children's, and a nested list is skipped once the item that held it has been dropped.
+/// Payload lists are cut parents-before-children because a parent's serialised size always contains
+/// its children's, and a nested list is skipped once the item that held it has been dropped.
 fn trim_once(
     draft: &mut Value,
     payload_slots: &[Slot],
     excess: i64,
     pinned: &std::collections::HashSet<String>,
-) -> DropPlan {
+) -> Drops {
     let mut remaining = excess;
-    let mut count = 0_usize;
-    let mut saved = 0_u64;
+    let mut drops = Drops::default();
 
-    if let Some(payload) = payload_of(draft) {
-        // Largest list first; ties go to the longer one, so the choice is deterministic.
-        let mut ranked: Vec<(&Slot, usize)> = payload_slots
+    if remaining > 0
+        && let Some(items) = not_indexed_of(draft).filter(|items| !items.is_empty())
+    {
+        let plan = trim_coverage_tail(items, remaining, pinned, false);
+        drops.record_coverage(plan.count);
+        remaining -= plan.saved as i64;
+    }
+
+    let mut ranked: Vec<(&Slot, usize)> = draft.get("payload").map_or_else(Vec::new, |payload| {
+        payload_slots
             .iter()
             .map(|slot| (slot, live_len(payload, slot)))
-            .collect();
-        ranked.sort_by(|(left, left_len), (right, right_len)| {
-            right
-                .bytes
-                .cmp(&left.bytes)
-                .then_with(|| right_len.cmp(left_len))
-        });
+            .collect()
+    });
+    // Largest list first; ties go to the longer one, so the choice is deterministic.
+    ranked.sort_by(|(left, left_len), (right, right_len)| {
+        right
+            .bytes
+            .cmp(&left.bytes)
+            .then_with(|| right_len.cmp(left_len))
+    });
 
-        for (slot, _) in ranked {
+    if remaining > 0
+        && let Some(payload) = payload_of(draft)
+    {
+        for (slot, _) in &ranked {
+            if remaining <= 0 {
+                break;
+            }
+            let Some(Value::Array(items)) = resolve(payload, &slot.path) else {
+                continue;
+            };
+            if items.len() <= 1 {
+                continue;
+            }
+            let plan = plan_tail_drop(items, remaining, items.len() - 1);
+            if plan.count == 0 {
+                continue;
+            }
+            apply_tail_drop(payload, &slot.path, plan.count);
+            drops.record_slot(&pointer_of(&slot.path), plan.count);
+            remaining -= plan.saved as i64;
+        }
+    }
+
+    if remaining > 0
+        && let Some(payload) = payload_of(draft)
+    {
+        for (slot, _) in &ranked {
             if remaining <= 0 {
                 break;
             }
@@ -312,13 +410,12 @@ fn trim_once(
             if items.is_empty() {
                 continue;
             }
-            let plan = plan_tail_drop(items, remaining);
+            let plan = plan_tail_drop(items, remaining, 1);
             if plan.count == 0 {
                 continue;
             }
             apply_tail_drop(payload, &slot.path, plan.count);
-            count += plan.count;
-            saved += plan.saved;
+            drops.record_slot(&pointer_of(&slot.path), plan.count);
             remaining -= plan.saved as i64;
         }
     }
@@ -326,12 +423,11 @@ fn trim_once(
     if remaining > 0
         && let Some(items) = not_indexed_of(draft).filter(|items| !items.is_empty())
     {
-        let plan = trim_coverage_tail(items, remaining, pinned);
-        count += plan.count;
-        saved += plan.saved;
+        let plan = trim_coverage_tail(items, remaining, pinned, true);
+        drops.record_coverage(plan.count);
     }
 
-    DropPlan { count, saved }
+    drops
 }
 
 /// The byte allowance a token budget buys, refusing a budget above [`MAX_BUDGET_TOKENS`].
@@ -352,16 +448,17 @@ pub fn budget_byte_allowance(budget_tokens: u64) -> Result<u64, AppError> {
     Ok(budget_tokens * BYTES_PER_TOKEN)
 }
 
-/// The single place a payload is truncated.
+/// The single place a payload is truncated, when the caller does not need per-slot drop counts.
 ///
-/// `mint` is called exactly once, only when something was actually dropped, with the number of
-/// items (payload and coverage) that left the envelope. A payload with no lists to shrink and no
-/// coverage to abridge cannot be cut, so it is returned unchanged rather than mislabelled as
-/// truncated. An envelope whose own skeleton already exceeds the allowance is the same case from
-/// the other side — the budget is below the floor the required fields cost — so it is returned
-/// untouched too: no false `truncated`, and no token pointing at a page that cannot advance.
-/// A caller-flagged truncation (`depth`, `page`, `item_cap`) survives that floor, with `eq`
-/// downgraded to `gte`.
+/// Measurement is on the typed envelope's compact JSON, which is conservative against the wire:
+/// the wire projection only drops fields the typed envelope carries, never adds bytes. `mint` is
+/// called exactly once, only when something was actually dropped, with the number of items
+/// (payload and coverage) that left the envelope. A payload with no lists to shrink and no coverage
+/// to abridge cannot be cut, so it is returned unchanged rather than mislabelled as truncated. An
+/// envelope whose own skeleton already exceeds the allowance is the same case from the other side
+/// — the budget is below the floor the required fields cost — so it is returned untouched too: no
+/// false `truncated`, and no token pointing at a page that cannot advance. A caller-flagged
+/// truncation (`depth`, `page`, `item_cap`) survives that floor, with `eq` downgraded to `gte`.
 ///
 /// # Errors
 /// `budget_too_large` when `budget_tokens` exceeds [`MAX_BUDGET_TOKENS`]; `internal` when the
@@ -370,6 +467,26 @@ pub fn emit<T>(
     env: Envelope<T>,
     budget_tokens: u64,
     mut mint: impl FnMut(usize) -> String,
+) -> Result<Envelope<T>, AppError>
+where
+    T: Serialize + DeserializeOwned,
+{
+    emit_paged(env, budget_tokens, |drops| mint(drops.total()))
+}
+
+/// [`emit`] with the drop counts broken down by payload slot, so a paged caller advances its
+/// position by its own list's drops rather than by every row the envelope trimmed.
+///
+/// Measurement is on the typed envelope's compact JSON, which is conservative against the wire:
+/// the wire projection only drops fields the typed envelope carries, never adds bytes.
+///
+/// # Errors
+/// `budget_too_large` when `budget_tokens` exceeds [`MAX_BUDGET_TOKENS`]; `internal` when the
+/// envelope cannot be serialised, which no contract type can trigger.
+pub fn emit_paged<T>(
+    env: Envelope<T>,
+    budget_tokens: u64,
+    mut mint: impl FnMut(&Drops) -> String,
 ) -> Result<Envelope<T>, AppError>
 where
     T: Serialize + DeserializeOwned,
@@ -413,7 +530,7 @@ where
         collect_slots(payload, &mut Vec::new(), &mut payload_slots);
     }
 
-    let mut dropped = 0_usize;
+    let mut drops = Drops::default();
     let mut measured = json_len(&draft);
     for _ in 0..MAX_TRIM_PASSES {
         if measured <= budget_bytes {
@@ -425,14 +542,14 @@ where
             (measured - budget_bytes) as i64,
             &pinned,
         );
-        if plan.count == 0 {
+        if plan.total() == 0 {
             break;
         }
-        dropped += plan.count;
+        drops.absorb(&plan);
         measured = json_len(&draft);
     }
 
-    if dropped == 0 {
+    if drops.total() == 0 {
         return Ok(unless_flagged(env));
     }
 
@@ -449,7 +566,7 @@ where
     let mut emitted: Envelope<T> = serde_json::from_value(draft).map_err(|error| {
         AppError::internal(format!("the trimmed envelope is not an envelope: {error}"))
     })?;
-    emitted.next = Some(mint(dropped));
+    emitted.next = Some(mint(&drops));
     Ok(emitted)
 }
 

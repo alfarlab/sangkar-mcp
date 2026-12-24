@@ -9,8 +9,8 @@
 //! `dynamic_property_call` never does.
 
 use sangkar_domain::unresolved::{
-    BUILTIN_MEMBERS, BUILTIN_RECEIVERS, BucketCount, UNRESOLVED_BUCKETS, UnresolvedBucket,
-    UnresolvedCensus, bucket_census, bucket_of,
+    BUILTIN_MEMBERS, BUILTIN_RECEIVERS, BucketCount, PYTHON_STDLIB_MODULES, UNRESOLVED_BUCKETS,
+    UnresolvedBucket, UnresolvedCensus, bucket_census, bucket_of,
 };
 use sangkar_store::read::coverage::UnresolvedRef;
 
@@ -24,10 +24,19 @@ const FILE: &str = "src/server/global/whatsapp/registry.ts";
 /// One `unresolved` row as `unresolved_for_files` would hand it over. The classifier reads three
 /// of the seven fields, so the rest stay constant here.
 fn row(raw_target: &str, evidence_kind: Option<&str>, evidence: Option<&str>) -> UnresolvedRef {
+    row_in(FILE, raw_target, evidence_kind, evidence)
+}
+
+fn row_in(
+    file: &str,
+    raw_target: &str,
+    evidence_kind: Option<&str>,
+    evidence: Option<&str>,
+) -> UnresolvedRef {
     UnresolvedRef {
         id: 0,
         file_id: 1,
-        file: FILE.to_owned(),
+        file: file.to_owned(),
         line: 0,
         raw_target: raw_target.to_owned(),
         evidence_kind: evidence_kind.map(str::to_owned),
@@ -37,8 +46,12 @@ fn row(raw_target: &str, evidence_kind: Option<&str>, evidence: Option<&str>) ->
 
 /// A call site: the evidence the writer records is `call:<target as written>`.
 fn call_row(target: &str, evidence_kind: Option<&str>) -> UnresolvedRef {
+    call_row_in(FILE, target, evidence_kind)
+}
+
+fn call_row_in(file: &str, target: &str, evidence_kind: Option<&str>) -> UnresolvedRef {
     let evidence = format!("call:{target}");
-    row(target, evidence_kind, Some(&evidence))
+    row_in(file, target, evidence_kind, Some(&evidence))
 }
 
 /// An import site: the evidence the writer records is `import:<specifier>`.
@@ -261,6 +274,95 @@ fn no_rows_is_an_empty_census_not_an_absent_one() {
     assert_eq!(census.total, 0);
     assert_eq!(census.material, 0);
     assert!(census.buckets.is_empty());
+}
+
+#[test]
+fn python_stdlib_receivers_are_builtin_only_in_python_sources() {
+    let builtin = [
+        ("pkg/mod.py", "re.compile"),
+        ("pkg/mod.py", "os.path.join"),
+        ("pkg/mod.pyi", "json.loads"),
+    ];
+    for (file, target) in builtin {
+        assert_eq!(
+            bucket_of(&call_row_in(file, target, Some("receiver_type_unknown"))),
+            BuiltinStdlib,
+            "{target} in {file}"
+        );
+    }
+
+    // The same receiver is not a stdlib receiver outside Python.
+    assert_eq!(
+        bucket_of(&call_row_in(
+            "a.ts",
+            "re.compile",
+            Some("receiver_type_unknown")
+        )),
+        ReceiverTypeUnknown
+    );
+    assert_eq!(
+        bucket_of(&call_row_in("a.ts", "re.compile", Some("dynamic"))),
+        DynamicPropertyCall
+    );
+    // A third-party module keeps its pre-existing classification: `get` is already an allowlisted
+    // member, and a non-allowlisted member stays unknown rather than becoming stdlib by file.
+    assert_eq!(
+        bucket_of(&call_row_in(
+            "a.py",
+            "requests.get",
+            Some("receiver_type_unknown")
+        )),
+        bucket_of(&call_row_in(
+            "a.ts",
+            "requests.get",
+            Some("receiver_type_unknown")
+        ))
+    );
+    assert_eq!(
+        bucket_of(&call_row_in(
+            "a.py",
+            "requests.post",
+            Some("receiver_type_unknown")
+        )),
+        ReceiverTypeUnknown
+    );
+    // The persisted row keeps only the member in `raw_target`; the written callee in the call
+    // evidence carries the receiver the extractor saw.
+    assert_eq!(
+        bucket_of(&row_in(
+            "pkg/mod.py",
+            "loads",
+            Some("receiver_type_unknown"),
+            Some("call:json.loads")
+        )),
+        BuiltinStdlib
+    );
+    assert_eq!(
+        bucket_of(&row_in(
+            "pkg/mod.py",
+            "json",
+            Some("receiver_type_unknown"),
+            Some("call:response.json")
+        )),
+        ReceiverTypeUnknown
+    );
+}
+
+#[test]
+fn python_stdlib_modules_are_sorted_for_binary_search() {
+    assert!(!PYTHON_STDLIB_MODULES.is_empty());
+    assert!(
+        PYTHON_STDLIB_MODULES
+            .windows(2)
+            .all(|pair| pair[0] < pair[1]),
+        "PYTHON_STDLIB_MODULES must be strictly ascending"
+    );
+    for module in PYTHON_STDLIB_MODULES {
+        assert!(
+            PYTHON_STDLIB_MODULES.binary_search(&module).is_ok(),
+            "module {module}"
+        );
+    }
 }
 
 #[test]

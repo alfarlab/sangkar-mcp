@@ -20,7 +20,7 @@ use std::rc::Rc;
 use sangkar_core::budget::budget_floor_of;
 use sangkar_core::config::load_config;
 use sangkar_core::cursor::Cursor;
-use sangkar_core::envelope::{Envelope, Status, TestCensus, TruncationReason};
+use sangkar_core::envelope::{Envelope, Status, TestCensus, TruncationReason, wire_value};
 use sangkar_core::errors::AppError;
 use sangkar_store::read::context::{CursorFacade, Logger, ToolContext};
 use sangkar_store::read::coverage::{IndexedFileRow, PathCoverage, SkippedPathRow, UnresolvedRef};
@@ -731,16 +731,13 @@ fn the_manifest_keeps_the_description_verbatim_and_declares_no_cursor() {
 #[test]
 fn the_args_hash_is_the_typescripts_canonical_text() {
     // `JSON.stringify({target, what})`: two keys, that order, no whitespace, `null` for an inferred
-    // call. The digests below are `sha256sum` of exactly those byte strings, which is what the
-    // TypeScript's `Bun.CryptoHasher` sees (`RUST-MIGRATION.md` §8 R4).
-    assert_eq!(
-        args_hash_of("src/a.ts::Widget", None),
-        "sha256:80c445a4d19d4b91b85c74f08af89ac5d5a5fca4a1590dbd6ee03964bb87daed"
-    );
+    // call. The digests below are the first 16 hex characters of `sha256sum` of exactly those byte
+    // strings, the uniform `args_digest` cut every tool uses.
+    assert_eq!(args_hash_of("src/a.ts::Widget", None), "80c445a4d19d4b91");
     // A requested mode is hashed, so a resumed call cannot silently address a different view.
     assert_eq!(
         args_hash_of("src/a.ts::Widget", Some(What::Edges)),
-        "sha256:1dfd46c9093df9e74d30825ed3b7bf4e14952c30fc138ed18f07f875b6fd9ed3"
+        "1dfd46c9093df9e7"
     );
     assert_ne!(
         args_hash_of("src/a.ts::Widget", None),
@@ -1076,23 +1073,64 @@ fn outline_lists_a_classs_members_in_source_order_with_signature() {
         payload["members"],
         serde_json::json!([
             {
-                "qn": "src/a.ts::Widget.render",
+                "name": "Widget.render",
                 "kind": "method",
                 "lines": [5, 8],
                 "signature": "render(): void",
             },
             {
-                "qn": "src/a.ts::Widget.dispose",
+                "name": "Widget.dispose",
                 "kind": "method",
                 "lines": [10, 12],
                 "signature": "dispose(): void",
             },
             // `dup` carries no signature in the fixture, so the field is null rather than invented.
-            {"qn": "src/a.ts::Widget.dup", "kind": "method", "lines": [14, 16], "signature": null},
+            {"name": "Widget.dup", "kind": "method", "lines": [14, 16], "signature": null},
         ])
+    );
+    assert!(
+        array_of(payload, "members")
+            .iter()
+            .all(|member| member.get("qn").is_none()),
+        "outline rows carry `name`, not the repeated `qn`"
     );
     assert_eq!(envelope.totals.get("members_total"), Some(&Value::from(3)));
     assert_eq!(envelope.summary, "outline of src/a.ts::Widget: 3.");
+}
+
+#[test]
+fn an_outline_member_name_plus_its_path_resolves_back_to_that_member() {
+    let scratch = Scratch::new("outline-member");
+    let ctx = context(graph(), &scratch.root);
+
+    let outline = handle(
+        &ctx,
+        &ExpandArgs {
+            what: Some(What::Outline),
+            ..ExpandArgs::new(A_PATH)
+        },
+    );
+    let outline_payload = payload_of(&outline);
+    let member = array_of(outline_payload, "members")
+        .iter()
+        .find(|member| member["name"] == Value::String("Widget.render".to_owned()))
+        .expect("the outline lists Widget.render")
+        .clone();
+
+    let envelope = handle(
+        &ctx,
+        &ExpandArgs {
+            path: Some(A_PATH.to_owned()),
+            ..ExpandArgs::new(member["name"].as_str().expect("a name"))
+        },
+    );
+    let payload = payload_of(&envelope);
+    assert_eq!(envelope.status, Status::Ok);
+    assert_eq!(
+        payload["target"]["qn"],
+        serde_json::json!("src/a.ts::Widget.render")
+    );
+    assert_eq!(payload["target"]["kind"], serde_json::json!("method"));
 }
 
 #[test]
@@ -1109,24 +1147,24 @@ fn outline_of_a_file_lists_every_node_it_holds_and_never_itself() {
     );
     let payload = payload_of(&envelope);
 
-    let qns: Vec<&str> = array_of(payload, "members")
+    let names: Vec<&str> = array_of(payload, "members")
         .iter()
-        .map(|member| member["qn"].as_str().expect("a qn"))
+        .map(|member| member["name"].as_str().expect("a name"))
         .collect();
     assert_eq!(
-        qns,
+        names,
         vec![
-            "src/a.ts::Widget",
-            "src/a.ts::Widget.render",
-            "src/a.ts::Widget.dispose",
-            "src/a.ts::Widget.dup",
-            "src/a.ts::helper",
-            "src/a.ts::dup",
+            "Widget",
+            "Widget.render",
+            "Widget.dispose",
+            "Widget.dup",
+            "helper",
+            "dup",
         ],
         "source order over nodes_by_file, one flat table of contents"
     );
     // The file's own row is the target, not one of its members.
-    assert!(!qns.contains(&"src/a.ts::a.ts"));
+    assert!(!names.contains(&"a.ts"));
     assert_eq!(envelope.totals.get("members_total"), Some(&Value::from(6)));
 }
 
@@ -1208,7 +1246,26 @@ fn a_budget_cut_reports_only_candidates_expand_returned() {
         let payload = envelope.payload.as_ref().expect("a tie payload");
         let rows = array_of(payload, "candidates");
         let shown = Value::from(rows.len());
-        assert_eq!(rows, &candidates[..rows.len()]);
+        // TRE-003's trim order may shorten a nested list inside a kept row to one row, so a
+        // candidate's `lines` can be a shorter prefix of the untrimmed one; the row's identity,
+        // score and next_call stay exact and in the same order.
+        let expected = &candidates[..rows.len()];
+        for (row, candidate) in rows.iter().zip(expected) {
+            for field in ["id", "qn", "kind", "file", "score", "why", "next_call"] {
+                assert_eq!(row[field], candidate[field], "budget {budget}: {field}");
+            }
+            let row_lines = row["lines"].as_array().expect("lines is a list");
+            let candidate_lines = candidate["lines"].as_array().expect("lines is a list");
+            assert!(
+                !row_lines.is_empty(),
+                "budget {budget}: lines keeps its one-row floor"
+            );
+            assert_eq!(
+                row_lines,
+                &candidate_lines[..row_lines.len()],
+                "budget {budget}: lines is a prefix of the untrimmed row's"
+            );
+        }
         assert_eq!(
             envelope.totals.get("total_relation"),
             Some(&Value::from("gte"))
@@ -1827,21 +1884,13 @@ const PARITY_REPO: &str = "/tmp/sangkar-parity-capture/polyglot/polyglot";
 
 /// The served envelope as a golden can be compared with it.
 ///
-/// One field is normalised, and it is the composition root's rather than the handler's:
-/// `read_status.decisive` is set by `route()` after the handler returns, so a unit test that claimed
-/// it would be claiming knowledge of whether the answer ends the agent's search. `next_tools` is the
-/// same root-owned routing promise. The generation and `indexed_at` are *not* normalised here: the
-/// fixture serves the golden's own publish, so they are the captured values.
+/// Both sides go through the shared wire projection: the composition root owns `next_tools` and
+/// `read_status.decisive`, and null continuations or an empty skip list are absent on the wire.
+/// The generation and `indexed_at` are *not* normalised here: the fixture serves the golden's own
+/// publish, so they are the captured values.
 fn served(envelope: &Envelope<Value>) -> Value {
     let mut value = serde_json::to_value(envelope).expect("the envelope is JSON");
-    value
-        .as_object_mut()
-        .expect("an envelope object")
-        .shift_remove("next_tools");
-    value["read_status"]
-        .as_object_mut()
-        .expect("a read_status object")
-        .remove("decisive");
+    wire_value(&mut value, "expand");
     value
 }
 
@@ -1852,10 +1901,7 @@ fn expected_of(golden: &Value) -> Value {
             .expect("the golden's stdout is a string"),
     )
     .expect("the golden's stdout is an envelope");
-    value["read_status"]
-        .as_object_mut()
-        .expect("a read_status object")
-        .remove("decisive");
+    wire_value(&mut value, "expand");
     value
 }
 

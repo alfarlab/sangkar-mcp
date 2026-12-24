@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { isGraphNeighbors, isGraphProjection } from '../src/pages/sangkar/helper.ts';
+import { graphState, isGraphNeighbors, isGraphProjection } from '../src/pages/sangkar/helper.ts';
 
 const node = (id, x, y, extra = {}) => ({
   id, kind: 'function', name: id, qn: `src/main.ts::${id}`, path: 'src/main.ts',
@@ -45,5 +45,20 @@ describe('graph payload contract', () => {
     };
     assert.equal(isGraphNeighbors(fresh), true);
     assert.equal(isGraphNeighbors({ ...fresh, incoming: [{ node: node('1', 0, 0), weight: 3 }] }), false);
+  });
+
+  it('counts not-indexed symbols from the skipped total when coverage rows are grouped', () => {
+    const state = graphState({
+      status: 'ok',
+      totals: {},
+      coverage: {
+        complete: false,
+        skipped: 35,
+        not_indexed: [{ path: '.ppm/', reason: 'size_limit', count: 35 }],
+        failed: 0,
+      },
+      payload: { node, in: [], out: [] },
+    });
+    assert.ok(state.notes.some(note => note.includes('35 not indexed')));
   });
 });

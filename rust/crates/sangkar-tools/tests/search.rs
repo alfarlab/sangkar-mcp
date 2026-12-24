@@ -276,6 +276,114 @@ fn widget_rows() -> Vec<Row> {
     ]
 }
 
+/// A Python file indexes as both `file` and `module` on the same line span: four such pairs, one
+/// with the file ranked ahead of its module and the rest with the module ahead, plus two plain
+/// TypeScript rows after them.
+fn python_rows() -> Vec<Row> {
+    vec![
+        row(
+            41,
+            "src/alpha.py::alpha",
+            "module",
+            "src/alpha.py",
+            (1, 30),
+            -9.25,
+            Some((1, 0)),
+            None,
+        ),
+        row(
+            42,
+            "src/alpha.py::alpha.py",
+            "file",
+            "src/alpha.py",
+            (1, 30),
+            -7.5,
+            Some((1, 0)),
+            None,
+        ),
+        row(
+            44,
+            "src/beta.py::beta.py",
+            "file",
+            "src/beta.py",
+            (1, 20),
+            -6.75,
+            Some((0, 0)),
+            None,
+        ),
+        row(
+            43,
+            "src/beta.py::beta",
+            "module",
+            "src/beta.py",
+            (1, 20),
+            -6.25,
+            Some((0, 0)),
+            None,
+        ),
+        row(
+            45,
+            "src/delta.py::delta",
+            "module",
+            "src/delta.py",
+            (1, 15),
+            -5.75,
+            Some((0, 0)),
+            None,
+        ),
+        row(
+            46,
+            "src/delta.py::delta.py",
+            "file",
+            "src/delta.py",
+            (1, 15),
+            -5.25,
+            Some((0, 0)),
+            None,
+        ),
+        row(
+            47,
+            "src/gamma.py::gamma",
+            "module",
+            "src/gamma.py",
+            (1, 10),
+            -4.75,
+            Some((0, 0)),
+            None,
+        ),
+        row(
+            48,
+            "src/gamma.py::gamma.py",
+            "file",
+            "src/gamma.py",
+            (1, 10),
+            -4.25,
+            Some((0, 0)),
+            None,
+        ),
+        row(
+            49,
+            "src/eps.ts::widget",
+            "function",
+            "src/eps.ts",
+            (1, 5),
+            -3.5,
+            Some((0, 0)),
+            None,
+        ),
+        row(
+            50,
+            "src/zeta.ts::widgetRun",
+            "function",
+            "src/zeta.ts",
+            (1, 5),
+            -3.25,
+            Some((0, 0)),
+            None,
+        ),
+    ]
+}
+
 fn indexed_file(id: i64, path: &str, generation: &str) -> IndexedFileRow {
     IndexedFileRow {
         id,
@@ -313,6 +421,7 @@ struct FakeReader {
     widened: Vec<FtsHit>,
     exact: String,
     files: Vec<IndexedFileRow>,
+    skipped: Vec<SkippedPathRow>,
     generation: Option<String>,
     indexed_at: Option<String>,
     /// Every expression handed to `read_node_fts`, shared with the test so it can be read back after
@@ -333,6 +442,7 @@ impl FakeReader {
             widened: Vec::new(),
             exact: match_query_of(QUERY),
             files: widget_files(),
+            skipped: Vec::new(),
             generation: Some(GENERATION.to_owned()),
             indexed_at: Some(INDEXED_AT.to_owned()),
             searches: Rc::new(RefCell::new(Vec::new())),
@@ -478,20 +588,30 @@ impl GraphReader for FakeReader {
             })
             .cloned()
             .collect();
+        let not_indexed: Vec<SkippedPathRow> = self
+            .skipped
+            .iter()
+            .filter(|row| {
+                prefixes
+                    .iter()
+                    .any(|prefix| is_under_prefix(&row.path, prefix))
+            })
+            .cloned()
+            .collect();
         Ok(PathCoverage {
             indexed: files.len(),
-            skipped: 0,
+            skipped: not_indexed.len(),
             files,
-            not_indexed: Vec::new(),
+            not_indexed,
         })
     }
 
     fn not_indexed_all(&self) -> Result<Vec<SkippedPathRow>, AppError> {
-        Ok(Vec::new())
+        Ok(self.skipped.clone())
     }
 
     fn not_indexed_count(&self) -> Result<i64, AppError> {
-        Ok(0)
+        Ok(i64::try_from(self.skipped.len()).unwrap_or(i64::MAX))
     }
 
     fn unresolved_for_files(&self, _file_ids: &[i64]) -> Result<Vec<UnresolvedRef>, AppError> {
@@ -1235,6 +1355,71 @@ fn the_kind_filter_keeps_the_readers_order_and_drops_every_other_kind() {
 // -------------------------------------------------------------------------------------------
 
 #[test]
+fn a_python_module_collapses_into_its_file_and_keeps_the_better_rank() {
+    let envelope = handle(
+        &context(FakeReader::with_rows(python_rows())),
+        &SearchArgs {
+            detail: Some(DETAIL_RANKING.to_owned()),
+            ..SearchArgs::new(QUERY)
+        },
+    );
+    assert_eq!(ids_of(&envelope), [42, 44, 46, 48, 49, 50]);
+    let rows = results_of(&envelope);
+    assert!(rows.iter().all(|result| result.kind != "module"));
+    assert_eq!(rows[0].kind, "file");
+    assert_eq!(rows[0].file, "src/alpha.py");
+    let scores: Vec<Value> = rows
+        .iter()
+        .map(|result| serde_json::to_value(result).expect("a result")["score"].clone())
+        .collect();
+    assert_eq!(
+        scores,
+        vec![
+            json!(-9.25),
+            json!(-6.75),
+            json!(-5.75),
+            json!(-4.75),
+            json!(-3.5),
+            json!(-3.25)
+        ]
+    );
+    assert_eq!(envelope.totals.as_map()["results_total"], json!(6));
+    assert_eq!(
+        envelope.summary,
+        "Found 6 declarations for 'widget', showing 6 of 6."
+    );
+}
+
+#[test]
+fn a_kind_filter_still_serves_the_module_or_the_file_alone() {
+    let module = handle(
+        &context(FakeReader::with_rows(python_rows())),
+        &SearchArgs {
+            kind: Some("module".to_owned()),
+            ..SearchArgs::new(QUERY)
+        },
+    );
+    assert_eq!(ids_of(&module), [41, 43, 45, 47]);
+    assert!(
+        results_of(&module)
+            .iter()
+            .all(|result| result.kind == "module")
+    );
+    assert_eq!(module.totals.as_map()["results_total"], json!(4));
+
+    let file = handle(
+        &context(FakeReader::with_rows(python_rows())),
+        &SearchArgs {
+            kind: Some("file".to_owned()),
+            ..SearchArgs::new(QUERY)
+        },
+    );
+    assert_eq!(ids_of(&file), [42, 44, 46, 48]);
+    assert!(results_of(&file).iter().all(|result| result.kind == "file"));
+    assert_eq!(file.totals.as_map()["results_total"], json!(4));
+}
+
+#[test]
 fn a_path_prefix_excludes_everything_outside_it_including_a_sibling_that_shares_the_text() {
     let args = SearchArgs {
         path: Some("src".to_owned()),
@@ -1518,6 +1703,124 @@ fn a_truncated_pages_next_cursor_returns_the_following_page_with_no_duplicates()
 
     assert!(calls > 1, "the budget cuts the answer");
     assert_eq!(pages, ROW_IDS);
+}
+
+#[test]
+fn paginating_a_collapsed_page_has_no_gaps_or_repeats() {
+    let ctx = context(FakeReader::with_rows(python_rows()));
+    let budget = Some(tightest_cutting_budget(&ctx));
+    let mut pages: Vec<i64> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut calls = 0_usize;
+
+    loop {
+        let args = SearchArgs {
+            budget,
+            cursor: cursor.clone(),
+            ..SearchArgs::new(QUERY)
+        };
+        let envelope = handle(&ctx, &args);
+        calls += 1;
+        assert_eq!(envelope.status, Status::Ok);
+        assert_eq!(envelope.totals.as_map()["results_total"], json!(6));
+        pages.extend(ids_of(&envelope));
+
+        let Some(next) = envelope.next.clone() else {
+            assert!(!envelope.truncated);
+            break;
+        };
+        assert!(envelope.truncated);
+        assert_eq!(envelope.truncation_reason, Some(TruncationReason::Budget));
+        assert!(calls <= 6, "every page advances");
+        cursor = Some(next);
+    }
+
+    assert!(calls > 1, "the budget cuts the collapsed answer");
+    assert_eq!(pages, [42, 44, 46, 48, 49, 50]);
+}
+
+/// Thirty skipped rows and ten matches: with coverage trimmed on every page, a position computed
+/// from the paged list's own drops is the only one that neither gaps nor repeats a result.
+fn paging_reader_with_skips() -> FakeReader {
+    let rows: Vec<Row> = (0..10)
+        .map(|index| {
+            let id = 100 + index;
+            row(
+                id,
+                &format!("src/page{index}.ts::item{index}"),
+                "function",
+                &format!("src/page{index}.ts"),
+                (1, 2),
+                -(index as f64) / 100.0,
+                Some((0, 0)),
+                None,
+            )
+        })
+        .collect();
+    let skipped: Vec<SkippedPathRow> = (0..30)
+        .map(|index| SkippedPathRow {
+            id: 1_000 + index,
+            path: format!("src/skip{index}.ts"),
+            reason: "ignored".to_owned(),
+            detail: None,
+            language: None,
+        })
+        .collect();
+    FakeReader {
+        rows,
+        skipped,
+        ..FakeReader::widget()
+    }
+}
+
+#[test]
+fn a_page_with_trimmed_coverage_resumes_at_the_first_unserved_result() {
+    let args = SearchArgs {
+        path: Some("src".to_owned()),
+        budget: Some(300),
+        ..SearchArgs::new(QUERY)
+    };
+    let expected: Vec<i64> = (0..10).map(|index| 100 + index).collect();
+    let mut delivered: Vec<i64> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut pages = 0_usize;
+    let mut saw_coverage_trim = false;
+
+    for _ in 0..expected.len() + 2 {
+        let envelope = handle(
+            &context(paging_reader_with_skips()),
+            &SearchArgs {
+                cursor: cursor.clone(),
+                ..args.clone()
+            },
+        );
+        assert_eq!(envelope.status, Status::Ok, "{}", envelope.summary);
+        let page = ids_of(&envelope);
+        assert!(!page.is_empty(), "a page must advance at least one result");
+        delivered.extend(page);
+
+        // Coverage is trimmed before the result slot, so every page loses skipped rows first.
+        if envelope.coverage.not_indexed.len() < 30 {
+            saw_coverage_trim = true;
+        }
+        pages += 1;
+        if delivered.len() == expected.len() {
+            break;
+        }
+        let next = envelope
+            .next
+            .clone()
+            .expect("a partial page mints a next token");
+        assert!(envelope.truncated);
+        cursor = Some(next);
+    }
+
+    assert!(pages > 1, "the budget must page the results");
+    assert!(
+        saw_coverage_trim,
+        "the budget must trim coverage on at least one page"
+    );
+    assert_eq!(delivered, expected, "no result is skipped or repeated");
 }
 
 #[test]
@@ -1806,34 +2109,31 @@ fn a_query_with_more_matches_than_the_reader_bound_says_so_in_the_summary() {
 // -------------------------------------------------------------------------------------------
 
 #[test]
-fn the_args_hash_is_bare_hex_over_the_compacted_triple() {
-    // The digest inside the captured `search.page.json` token, over `["request",null,""]`: bare
-    // lowercase hex, no `sha256:` prefix. That difference from the other tools is the contract.
-    let from_golden = args_hash_of("request", None, "");
+fn the_args_hash_is_sixteen_hex_over_the_compacted_triple() {
+    // phase_0 unified every tool's argsHash on the first 16 lowercase hex chars of SHA-256 via
+    // `sangkar_core::cursor::args_digest`; the old bare 64-hex digest is retired.
+    let digest = args_hash_of("request", None, "");
     assert_eq!(
-        from_golden, "d4b4ab8fa947edc7ce68467e97d780a7c437f3ddd4a5ccb6ad12384c76105c4c",
-        "the digest the TypeScript minted into the golden token"
+        digest, "d4b4ab8fa947edc7",
+        "the first 16 hex chars of the captured golden's SHA-256 over [\"request\",null,\"\"]"
     );
-    assert_eq!(from_golden.len(), 64);
-    assert!(!from_golden.contains(':'), "bare hex, no algorithm prefix");
+    assert_eq!(digest.len(), 16);
+    assert!(!digest.contains(':'), "bare hex, no algorithm prefix");
     assert!(
-        from_golden
+        digest
             .chars()
             .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character))
     );
 
     // The three arguments that decide which rows are in the list, and nothing else: a different kind
     // or a different prefix is a different call.
-    assert_ne!(from_golden, args_hash_of("request", Some("function"), ""));
-    assert_ne!(from_golden, args_hash_of("request", None, "src"));
+    assert_ne!(digest, args_hash_of("request", Some("function"), ""));
+    assert_ne!(digest, args_hash_of("request", None, "src"));
     assert_eq!(
         args_hash_of("request", Some("function"), "src"),
-        "6d34b9c375fec4aba79da719a99f60754fbada75f3b29d8778cfec81a4e59a24"
+        "6d34b9c375fec4ab"
     );
-    assert_eq!(
-        args_hash_of("widget", None, ""),
-        "b2e904f4012a042d2a84183d06a459bf75ee5d45541d06f3dcbbd54a0e43e671"
-    );
+    assert_eq!(args_hash_of("widget", None, ""), "b2e904f4012a042d");
     // `null` is JSON's absence, not the empty string: the two digests differ.
     assert_ne!(
         args_hash_of("request", None, ""),
@@ -1866,6 +2166,7 @@ fn polyglot_reader(rows: Vec<Row>) -> FakeReader {
         widened: Vec::new(),
         exact: match_query_of("request"),
         files: Vec::new(),
+        skipped: Vec::new(),
         generation: Some(PARITY_GENERATION.to_owned()),
         indexed_at: Some(PARITY_INDEXED_AT.to_owned()),
         searches: Rc::new(RefCell::new(Vec::new())),
@@ -1969,20 +2270,12 @@ fn parity_context(reader: FakeReader) -> ToolContext {
     }
 }
 
-/// The served envelope minus two fields the golden does not carry: `next_tools`, which the handler
-/// writes from the routing table (`next_tools_for`), and `read_status.decisive`, which only `route()`
-/// fills after the handler returns. Both are removed with `shift_remove`: under `preserve_order`,
-/// `remove` is a swap that would move the last key into the gap and reorder the surrounding keys.
+/// The served envelope projected onto the wire contract: the static `next_tools` and the
+/// composition root's `read_status.decisive` are gone, along with the null and empty fields no
+/// surface serves.
 fn served(envelope: &SearchEnvelope) -> Value {
     let mut value = serde_json::to_value(envelope).expect("the envelope is JSON");
-    value
-        .as_object_mut()
-        .expect("an envelope object")
-        .shift_remove("next_tools");
-    value["read_status"]
-        .as_object_mut()
-        .expect("a read_status object")
-        .shift_remove("decisive");
+    sangkar_core::envelope::wire_value(&mut value, "search");
     value
 }
 
@@ -2003,7 +2296,7 @@ fn same_bytes(envelope: &SearchEnvelope, expected: &Value) {
     assert_eq!(
         serde_json::to_string(&served(envelope)).expect("the served envelope is JSON"),
         serde_json::to_string(expected).expect("the golden's envelope is JSON"),
-        "the served envelope is the golden's, minus the handler-written `next_tools` and the route-owned `read_status.decisive`"
+        "the served envelope is the golden's under the wire projection"
     );
 }
 

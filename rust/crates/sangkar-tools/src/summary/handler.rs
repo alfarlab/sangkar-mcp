@@ -66,9 +66,8 @@
 //!   which is what the clamp and `Math.round` produce on the TypeScript side).
 //! - **`read_status.indexed_at` is the served generation's `published_at`.** `sangkar_store`'s
 //!   [`GraphMeta`] carries no `indexed_at` (the phase-1 deviation on the record), and the newest
-//!   publish is the record of when the bytes being described were written. `ctx.now` speaks the wire's
-//!   ISO-8601-with-milliseconds string, so `stale_checked_at` is [`ToolContext::now`]'s value as it
-//!   stands.
+//!   publish is the record of when the bytes being described were written. `stale_checked_at` is the
+//!   domain freshness check's own clock, the same verdict and timestamp `status` publishes.
 //!
 //! `println!`/`print!`/`eprintln!` never appear here: stdout carries the protocol and
 //! [`sangkar_core::log`] owns stderr.
@@ -76,8 +75,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use sangkar_core::budget::{budget_floor_of, emit};
-use sangkar_core::cursor::{CursorExpectation, CursorPayload, CursorResult};
+use sangkar_core::budget::{budget_floor_of, emit_paged};
+use sangkar_core::cursor::{CursorExpectation, CursorPayload, CursorResult, args_digest};
 use sangkar_core::envelope::{
     BootstrappingSpec, Coverage, Envelope, EnvelopeSpec, ReadStatus, TotalRelation, Totals,
     TruncationReason, bootstrapping, fail, ok,
@@ -87,8 +86,8 @@ use sangkar_core::paths::normalize_rel;
 use sangkar_domain::coverage::{CoverageAssembly, CoverageScope, assemble, coverage_source};
 use sangkar_domain::diff::{
     ChangeEntry, ChangeSet, ChangeState, ChangedSinceOptions, ReaderDigests, changed_since,
-    sha256_hex,
 };
+use sangkar_domain::freshness::{Freshness, FreshnessOptions, check_freshness};
 use sangkar_domain::risk::{ChangedFacts, ImpactedFacts, RiskScore, score};
 use sangkar_domain::unresolved::{UnresolvedBucket, UnresolvedCensus, bucket_census};
 use sangkar_store::read::context::{LogField, ToolContext};
@@ -152,6 +151,11 @@ const UNREAD_ANSWER: &str = "the read that would have answered it failed";
 /// deleted or renamed, and a symbol this tool can name belongs to a file the index has a row for — so
 /// the symbol is "modified". Inventing "added" from line numbers would be a guess.
 const SYMBOL_CHANGE_MODIFIED: &str = "modified";
+
+/// The payload list each scope pages: only rows cut from it advance that scope's cursor.
+const CHANGE_PAGED_SLOT: &str = "/changed_symbols";
+const REPO_PAGED_SLOT: &str = "/not_indexed";
+const AREA_PAGED_SLOT: &str = "/surface";
 
 /// A symbol's risk, the aggregate's, and every other JSON float the wire carries — serialised so an
 /// integral value loses the `.0`.
@@ -591,14 +595,10 @@ struct Built {
     next_tools: Vec<String>,
     /// Items in the scope's paged list, before this page was taken.
     paged_length: usize,
+    /// JSON pointer below `payload` of the scope's paged list.
+    paged_slot: &'static str,
     /// A bounded list hit its bound, so the payload shows a leading sample rather than everything.
     item_capped: bool,
-}
-
-/// The freshness verdict this scope's own two sources support, already worded.
-struct Freshness {
-    stale: bool,
-    reason: Option<String>,
 }
 
 /// `usize` → `u64` without a panic on a 32-bit target: a count that cannot be a total is a bug in the
@@ -618,63 +618,45 @@ fn unsigned(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
-/// Freshness has two sources and needs both: a file row written by an older publish is stale even
-/// when its bytes are unchanged, and a working tree that differs from the generation's base commit is
-/// stale even when every row was written by the served generation (`DESIGN.md` §10.4).
-///
-/// The graph-side fact wins when both hold, exactly as the TypeScript's `freshnessOf` decides: one
-/// `stale_reason` is a sentence a caller reads, and a file the served generation did not write is the
-/// more surprising of the two. `status` joins the two because its report has room for both causes;
-/// this hot path names the one that leads.
-fn freshness_of(older_files: u64, drift: u64) -> Freshness {
-    if older_files > 0 {
-        return Freshness {
-            stale: true,
-            reason: Some(format!(
-                "{} in scope {} indexed by an older generation",
-                counted(older_files, "file"),
-                if older_files == 1 { "was" } else { "were" }
-            )),
-        };
-    }
-    if drift > 0 {
-        return Freshness {
-            stale: true,
-            reason: Some(format!("{} changed since index", counted(drift, "file"))),
-        };
-    }
-    Freshness {
-        stale: false,
-        reason: None,
+/// The words for the domain's freshness verdict; the changed-file count comes from the check's own
+/// `files_changed_since`, never from the change set's drift.
+fn freshness_reason(freshness: &Freshness) -> Option<String> {
+    match freshness.stale_reason.as_deref()? {
+        "root_mismatch" => Some("the graph was built for a different project_root".to_owned()),
+        "base_commit_moved" => Some("the indexed base commit is no longer HEAD".to_owned()),
+        "watcher_stalled" => {
+            Some("the indexer has been busy for over 10 minutes with nothing published".to_owned())
+        }
+        "files_changed" => Some(format!(
+            "{} changed since index",
+            counted(count(freshness.files_changed_since), "file")
+        )),
+        _ => None,
     }
 }
 
-/// The envelope's freshness block. `stale_checked_at` is separate from `indexed_at` because "when was
-/// this built" and "when did we last look" are different questions, and only the second one lets an
-/// agent decide whether re-asking is worth it.
-fn read_status_of(
-    generation: &str,
-    indexed_at: &str,
-    freshness: &Freshness,
-    now: &str,
-) -> ReadStatus {
+/// The envelope's freshness block, taken from the domain verdict `status` also publishes.
+/// `stale_checked_at` is separate from `indexed_at` because "when was this built" and "when did we
+/// last look" are different questions, and only the second one lets an agent decide whether
+/// re-asking is worth it.
+fn read_status_of(generation: &str, indexed_at: &str, freshness: &Freshness) -> ReadStatus {
     ReadStatus {
         generation: generation.to_owned(),
         indexed_at: indexed_at.to_owned(),
         stale: freshness.stale,
-        stale_reason: freshness.reason.clone(),
-        stale_checked_at: Some(now.to_owned()),
+        stale_reason: freshness_reason(freshness),
+        stale_checked_at: freshness.stale_checked_at.clone(),
         decisive: None,
     }
 }
 
-/// The identity of the call a cursor belongs to: `sha256:` plus the hex digest of the compact JSON of
-/// `[scope, target, base, budget]` (`handler.ts:262-277`).
+/// The identity of the call a cursor belongs to: the 16-hex digest [`args_digest`] produces over
+/// the compact JSON of `[scope, target, base, budget]`.
 ///
 /// The cursor argument is excluded — it is the page being resumed, not part of the query — and the
 /// base and budget are the *resolved* values, so an omitted base and an explicit one hash the same
 /// call. Public because it is wire contract: the token a truncated answer mints carries this exact
-/// string, and `tests/summary.rs` pins it against the digest inside the captured page golden.
+/// string, and `tests/summary.rs` pins it against the mapped captured page token.
 #[must_use]
 pub fn args_hash_of(scope: Scope, target: &str, base: &str, budget: u64) -> String {
     // `JSON.stringify([scope, target, base, budget])`: one array, no whitespace, strings quoted by the
@@ -685,7 +667,7 @@ pub fn args_hash_of(scope: Scope, target: &str, base: &str, budget: u64) -> Stri
         Value::String(base.to_owned()),
         Value::from(budget),
     ]);
-    format!("sha256:{}", sha256_hex(canonical.to_string().as_bytes()))
+    args_digest(&canonical.to_string())
 }
 
 /// The `argsHash` for a call that may carry a non-default `detail`.
@@ -712,7 +694,7 @@ pub fn args_hash_with_detail(
         Value::from(budget),
         Value::String(detail.to_owned()),
     ]);
-    format!("sha256:{}", sha256_hex(canonical.to_string().as_bytes()))
+    args_digest(&canonical.to_string())
 }
 
 /// The prefixes a scope is about: one per top-level segment of the indexed files.
@@ -1080,6 +1062,7 @@ fn build_change(
         totals,
         next_tools: names(CHANGE_NEXT_TOOLS),
         paged_length: symbols.len(),
+        paged_slot: CHANGE_PAGED_SLOT,
         item_capped: false,
     })
 }
@@ -1227,6 +1210,7 @@ fn build_repo(
         totals,
         next_tools: names(REPO_NEXT_TOOLS),
         paged_length,
+        paged_slot: REPO_PAGED_SLOT,
         item_capped,
     })
 }
@@ -1335,6 +1319,7 @@ fn build_area(
         totals,
         next_tools: names(AREA_NEXT_TOOLS),
         paged_length: surface.len(),
+        paged_slot: AREA_PAGED_SLOT,
         item_capped: false,
     })
 }
@@ -1494,8 +1479,18 @@ fn answer(ctx: &ToolContext, args: &SummaryArgs) -> Result<Envelope<Value>, AppE
         }
     }
 
-    // The change set is read on every scope: its drift is part of the freshness verdict, and reading
-    // it only on `change` would make one scope's `stale` answer cheaper than another's claim.
+    // The freshness verdict is the same domain check `status` runs against the working tree, not the
+    // change set's git drift: an uncommitted change the index already holds is not stale.
+    let freshness = check_freshness(
+        ctx.reader.as_ref(),
+        &FreshnessOptions {
+            now_ms: None,
+            repo_root: Some(ctx.config.repo_root.as_path()),
+        },
+    );
+    let read_status = read_status_of(&generation, &indexed_at, &freshness);
+
+    // The change set is the payload's source of changed paths only; its drift cannot word staleness.
     let changes = changed_since(
         &ctx.config.repo_root,
         (!base.is_empty()).then_some(base.as_str()),
@@ -1520,22 +1515,17 @@ fn answer(ctx: &ToolContext, args: &SummaryArgs) -> Result<Envelope<Value>, AppE
         top_level_prefixes(&ctx.reader.all_files()?)
     };
     let rows = ctx.reader.rows_for_paths(&prefixes)?;
-    let older_files = count(
-        rows.files
-            .iter()
-            .filter(|file| file.indexed_generation != generation)
-            .count(),
-    );
-    let drift = count(changes.changed.len() + changes.removed.len());
-    let freshness = freshness_of(older_files, drift);
-    let read_status = read_status_of(&generation, &indexed_at, &freshness, &now);
 
-    // One assembly per answer, over exactly the prefixes the scope's payload describes. `include_tests`
-    // is set because every scope publishes the test census on `coverage`, and the rows the builders
-    // need were read above: a second identical prefix query is a statement-cache hit, not a second
-    // population (the same trade `status` makes).
+    // One assembly per answer: the repository scope asks the whole graph, with no top-level prefix
+    // list, so its skipped count matches `status`'s; the narrower scopes keep their own prefix scope.
+    // `include_tests` is set because every scope publishes the test census on `coverage`, and the rows
+    // the builders need were read above: a second identical prefix query is a statement-cache hit,
+    // not a second population (the same trade `status` makes).
     let coverage_scope = CoverageScope {
-        paths: Some(prefixes),
+        paths: match scope {
+            Scope::Repo => None,
+            _ => Some(prefixes),
+        },
         generation: generation.clone(),
         stale: freshness.stale,
         file_ids: None,
@@ -1597,11 +1587,12 @@ fn answer(ctx: &ToolContext, args: &SummaryArgs) -> Result<Envelope<Value>, AppE
     let envelope: Envelope<Value> = ok(built.payload.clone(), spec);
 
     let paged_length = u64::try_from(built.paged_length).unwrap_or(u64::MAX);
-    let emitted = emit(envelope, budget, |dropped| {
-        let dropped = u64::try_from(dropped).unwrap_or(u64::MAX);
-        // `min(paged_length, max(start, paged_length - dropped))`: `emit` counts what it removed from
-        // every list, so on a page whose supporting lists were cut too this resumes slightly early
-        // rather than skipping a ranked item.
+    let paged_slot = built.paged_slot;
+    let emitted = emit_paged(envelope, budget, |drops| {
+        let dropped = u64::try_from(drops.in_slot(paged_slot)).unwrap_or(u64::MAX);
+        // `min(paged_length, max(start, paged_length - dropped))`: only rows cut from this scope's
+        // paged list advance the position; coverage or sibling-slot drops never make a page resume
+        // early, and the cap keeps a past-the-end cursor from moving further forward.
         let position = paged_length.min(start.max(paged_length.saturating_sub(dropped)));
         ctx.cursor.sign(&CursorPayload {
             generation: generation.clone(),

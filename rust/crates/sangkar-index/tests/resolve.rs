@@ -17,7 +17,7 @@ use std::sync::LazyLock;
 
 use sangkar_core::paths::qn;
 use sangkar_index::extract::{
-    EXTRACTED_CANDIDATE, ExtractedNode, NodeProps, RawEdge, UnresolvedSite,
+    EXTRACTED_CANDIDATE, ExtractedNode, NodeProps, RawEdge, TypeFacts, UnresolvedSite,
 };
 use sangkar_index::resolve::{
     BIND_EVIDENCE_KINDS, BindResult, EDGE_TIERS, FileUnit, ResolvedEdge, SymbolIndex,
@@ -118,12 +118,49 @@ fn unit(
     raw_edges: Vec<RawEdge>,
     unresolved: Vec<UnresolvedSite>,
 ) -> FileUnit {
+    unit_with_facts(rel_path, nodes, raw_edges, unresolved, TypeFacts::default())
+}
+
+fn unit_with_facts(
+    rel_path: &str,
+    nodes: Vec<ExtractedNode>,
+    raw_edges: Vec<RawEdge>,
+    unresolved: Vec<UnresolvedSite>,
+    type_facts: TypeFacts,
+) -> FileUnit {
     FileUnit {
         rel_path: rel_path.to_owned(),
         nodes,
         raw_edges,
         unresolved,
+        type_facts,
     }
+}
+
+fn type_facts_for(
+    params: &[(&str, &[(&str, &str)])],
+    attrs: &[(&str, &[(&str, &str)])],
+) -> TypeFacts {
+    let mut facts = TypeFacts::default();
+    for (qn, entries) in params {
+        facts.params.insert(
+            (*qn).to_owned(),
+            entries
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+        );
+    }
+    for (qn, entries) in attrs {
+        facts.attrs.insert(
+            (*qn).to_owned(),
+            entries
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+        );
+    }
+    facts
 }
 
 /// One graph plus the two answers derived from it, so a fixture is built once per test binary.
@@ -1766,5 +1803,320 @@ fn relative_6_a_specifier_that_climbs_above_the_root_does_not_bind() {
     assert_eq!(
         (entry.raw_target.as_str(), entry.evidence_kind.as_str()),
         ("../../../outside", "missing_module")
+    );
+}
+
+/*
+ * Python receiver type facts: a typed parameter and a `self.attr` fact each resolve the receiver to
+ * its class, while a fact with no class or two classes never invents an edge.
+ */
+const PY_SERVICE_RUN: &str = "src/service.py::Service.run";
+const PY_OTHER_RUN: &str = "src/service.py::Other.run";
+const PY_REPO_SAVE: &str = "src/repo.py::Repo.save";
+
+fn python_receiver_units() -> Vec<FileUnit> {
+    vec![
+        unit_with_facts(
+            "src/service.py",
+            vec![
+                decl("file", "src/service.py", "", "service.py", 1),
+                decl("module", "src/service.py", "", "service", 1),
+                decl("class", "src/service.py", "", "Service", 2),
+                decl("method", "src/service.py", "Service", "run", 3),
+                decl("class", "src/service.py", "", "Other", 5),
+                decl("method", "src/service.py", "Other", "run", 6),
+                decl("function", "src/service.py", "", "use_service", 9),
+                decl("function", "src/service.py", "", "plain", 12),
+            ],
+            vec![
+                contains("src/service.py::service.py", "src/service.py::service", 1),
+                contains("src/service.py::service", "src/service.py::Service", 2),
+                contains("src/service.py::Service", PY_SERVICE_RUN, 3),
+                contains("src/service.py::service", "src/service.py::Other", 5),
+                contains("src/service.py::Other", PY_OTHER_RUN, 6),
+                contains("src/service.py::service", "src/service.py::use_service", 9),
+                contains("src/service.py::service", "src/service.py::plain", 12),
+                call(
+                    "src/service.py::use_service",
+                    "run",
+                    10,
+                    Some("svc"),
+                    "call:svc.run",
+                ),
+                call(
+                    "src/service.py::plain",
+                    "run",
+                    13,
+                    Some("param"),
+                    "call:param.run",
+                ),
+            ],
+            Vec::new(),
+            type_facts_for(
+                &[("src/service.py::use_service", &[("svc", "Service")])],
+                &[],
+            ),
+        ),
+        unit_with_facts(
+            "src/repo.py",
+            vec![
+                decl("file", "src/repo.py", "", "repo.py", 1),
+                decl("module", "src/repo.py", "", "repo", 1),
+                decl("class", "src/repo.py", "", "Repo", 2),
+                decl("method", "src/repo.py", "Repo", "save", 3),
+                decl("class", "src/repo.py", "", "Other", 5),
+                decl("method", "src/repo.py", "Other", "save", 6),
+            ],
+            vec![
+                contains("src/repo.py::repo.py", "src/repo.py::repo", 1),
+                contains("src/repo.py::repo", "src/repo.py::Repo", 2),
+                contains("src/repo.py::Repo", PY_REPO_SAVE, 3),
+                contains("src/repo.py::repo", "src/repo.py::Other", 5),
+                contains("src/repo.py::Other", "src/repo.py::Other.save", 6),
+            ],
+            Vec::new(),
+            TypeFacts::default(),
+        ),
+        unit_with_facts(
+            "src/app.py",
+            vec![
+                decl("file", "src/app.py", "", "app.py", 1),
+                decl("module", "src/app.py", "", "app", 1),
+                decl("class", "src/app.py", "", "App", 2),
+                decl("method", "src/app.py", "App", "__init__", 3),
+            ],
+            vec![
+                contains("src/app.py::app.py", "src/app.py::app", 1),
+                contains("src/app.py::app", "src/app.py::App", 2),
+                contains("src/app.py::App", "src/app.py::App.__init__", 3),
+                call(
+                    "src/app.py::App.__init__",
+                    "save",
+                    4,
+                    Some("self.repo"),
+                    "call:self.repo.save",
+                ),
+            ],
+            Vec::new(),
+            type_facts_for(&[], &[("src/app.py::App", &[("repo", "Repo")])]),
+        ),
+    ]
+}
+
+static PYTHON_RECEIVERS: LazyLock<Fixture> =
+    LazyLock::new(|| Fixture::new(python_receiver_units()));
+
+#[test]
+fn a_typed_parameter_binds_to_the_method_on_its_class_at_inferred() {
+    let edge = PYTHON_RECEIVERS
+        .call_at(10)
+        .expect("the typed-parameter call binds");
+    assert_eq!(
+        (edge.src.as_str(), edge.dst.as_str(), edge.tier.as_str()),
+        ("src/service.py::use_service", PY_SERVICE_RUN, "inferred")
+    );
+    // `run` is not unique, so this edge can only come from the parameter fact.
+    assert_eq!(PYTHON_RECEIVERS.index.nodes_named("run").len(), 2);
+}
+
+#[test]
+fn a_self_attribute_fact_binds_to_the_method_on_its_class_at_inferred() {
+    let edge = PYTHON_RECEIVERS
+        .call_at(4)
+        .expect("the self attribute call binds");
+    assert_eq!(
+        (edge.src.as_str(), edge.dst.as_str(), edge.tier.as_str()),
+        ("src/app.py::App.__init__", PY_REPO_SAVE, "inferred")
+    );
+    assert_eq!(PYTHON_RECEIVERS.index.nodes_named("save").len(), 2);
+}
+
+#[test]
+fn an_unannotated_parameter_stays_receiver_type_unknown() {
+    assert!(PYTHON_RECEIVERS.call_at(13).is_none());
+    let entry = PYTHON_RECEIVERS
+        .unresolved_at(13)
+        .expect("the unannotated call is recorded");
+    assert_eq!(
+        (
+            entry.raw_target.as_str(),
+            entry.evidence_kind.as_str(),
+            entry.evidence.as_str()
+        ),
+        ("run", "receiver_type_unknown", "call:param.run")
+    );
+}
+
+fn python_ambiguous_units() -> Vec<FileUnit> {
+    vec![
+        unit_with_facts(
+            "src/one/repo.py",
+            vec![
+                decl("file", "src/one/repo.py", "", "repo.py", 1),
+                decl("module", "src/one/repo.py", "", "repo", 1),
+                decl("class", "src/one/repo.py", "", "Repo", 2),
+                decl("method", "src/one/repo.py", "Repo", "save", 3),
+            ],
+            vec![
+                contains("src/one/repo.py::repo.py", "src/one/repo.py::repo", 1),
+                contains("src/one/repo.py::repo", "src/one/repo.py::Repo", 2),
+                contains("src/one/repo.py::Repo", "src/one/repo.py::Repo.save", 3),
+            ],
+            Vec::new(),
+            TypeFacts::default(),
+        ),
+        unit_with_facts(
+            "src/two/repo.py",
+            vec![
+                decl("file", "src/two/repo.py", "", "repo.py", 1),
+                decl("module", "src/two/repo.py", "", "repo", 1),
+                decl("class", "src/two/repo.py", "", "Repo", 2),
+                decl("method", "src/two/repo.py", "Repo", "load", 3),
+            ],
+            vec![
+                contains("src/two/repo.py::repo.py", "src/two/repo.py::repo", 1),
+                contains("src/two/repo.py::repo", "src/two/repo.py::Repo", 2),
+                contains("src/two/repo.py::Repo", "src/two/repo.py::Repo.load", 3),
+            ],
+            Vec::new(),
+            TypeFacts::default(),
+        ),
+        unit_with_facts(
+            "src/app.py",
+            vec![
+                decl("file", "src/app.py", "", "app.py", 1),
+                decl("module", "src/app.py", "", "app", 1),
+                decl("class", "src/app.py", "", "App", 2),
+                decl("method", "src/app.py", "App", "__init__", 3),
+            ],
+            vec![
+                contains("src/app.py::app.py", "src/app.py::app", 1),
+                contains("src/app.py::app", "src/app.py::App", 2),
+                contains("src/app.py::App", "src/app.py::App.__init__", 3),
+                call(
+                    "src/app.py::App.__init__",
+                    "save",
+                    4,
+                    Some("self.repo"),
+                    "call:self.repo.save",
+                ),
+            ],
+            Vec::new(),
+            type_facts_for(&[], &[("src/app.py::App", &[("repo", "Repo")])]),
+        ),
+    ]
+}
+
+static PYTHON_AMBIGUOUS: LazyLock<Fixture> =
+    LazyLock::new(|| Fixture::new(python_ambiguous_units()));
+
+#[test]
+fn an_ambiguous_type_fact_never_binds_across_the_two_classes() {
+    assert_eq!(PYTHON_AMBIGUOUS.index.nodes_named("Repo").len(), 2);
+    // Only one `save` exists in the whole index; the ambiguous receiver class still refuses it.
+    assert_eq!(PYTHON_AMBIGUOUS.index.nodes_named("save").len(), 1);
+    assert!(PYTHON_AMBIGUOUS.call_at(4).is_none());
+    let entry = PYTHON_AMBIGUOUS
+        .unresolved_at(4)
+        .expect("the ambiguous call is recorded");
+    assert_eq!(
+        (
+            entry.raw_target.as_str(),
+            entry.evidence_kind.as_str(),
+            entry.evidence.as_str()
+        ),
+        ("save", "ambiguous", "call:self.repo.save")
+    );
+}
+
+fn python_import_units() -> Vec<FileUnit> {
+    vec![
+        unit_with_facts(
+            "src/one/svc.py",
+            vec![
+                decl("file", "src/one/svc.py", "", "svc.py", 1),
+                decl("module", "src/one/svc.py", "", "svc", 1),
+                decl("class", "src/one/svc.py", "", "Service", 2),
+                decl("method", "src/one/svc.py", "Service", "run", 3),
+            ],
+            vec![
+                contains("src/one/svc.py::svc.py", "src/one/svc.py::svc", 1),
+                contains("src/one/svc.py::svc", "src/one/svc.py::Service", 2),
+                contains("src/one/svc.py::Service", "src/one/svc.py::Service.run", 3),
+            ],
+            Vec::new(),
+            TypeFacts::default(),
+        ),
+        unit_with_facts(
+            "src/two/svc.py",
+            vec![
+                decl("file", "src/two/svc.py", "", "svc.py", 1),
+                decl("module", "src/two/svc.py", "", "svc", 1),
+                decl("class", "src/two/svc.py", "", "Service", 2),
+                decl("method", "src/two/svc.py", "Service", "run", 3),
+            ],
+            vec![
+                contains("src/two/svc.py::svc.py", "src/two/svc.py::svc", 1),
+                contains("src/two/svc.py::svc", "src/two/svc.py::Service", 2),
+                contains("src/two/svc.py::Service", "src/two/svc.py::Service.run", 3),
+            ],
+            Vec::new(),
+            TypeFacts::default(),
+        ),
+        unit_with_facts(
+            "src/consumer.py",
+            vec![
+                decl("file", "src/consumer.py", "", "consumer.py", 1),
+                decl("module", "src/consumer.py", "", "consumer", 1),
+                decl("function", "src/consumer.py", "", "handle", 4),
+            ],
+            vec![
+                contains(
+                    "src/consumer.py::consumer.py",
+                    "src/consumer.py::consumer",
+                    1,
+                ),
+                raw(
+                    "imports",
+                    "src/consumer.py::consumer",
+                    "one.svc",
+                    2,
+                    Spec {
+                        local_name: "Service",
+                        evidence: Some("import:one.svc"),
+                        ..Spec::default()
+                    },
+                ),
+                contains("src/consumer.py::consumer", "src/consumer.py::handle", 4),
+                call(
+                    "src/consumer.py::handle",
+                    "run",
+                    5,
+                    Some("svc"),
+                    "call:svc.run",
+                ),
+            ],
+            Vec::new(),
+            type_facts_for(&[("src/consumer.py::handle", &[("svc", "Service")])], &[]),
+        ),
+    ]
+}
+
+static PYTHON_IMPORTS: LazyLock<Fixture> = LazyLock::new(|| Fixture::new(python_import_units()));
+
+#[test]
+fn a_typed_parameter_resolves_its_class_through_the_import_table() {
+    // Two classes carry `Service`, so only the import statement can decide which one.
+    assert_eq!(PYTHON_IMPORTS.index.nodes_named("Service").len(), 2);
+    let edge = PYTHON_IMPORTS
+        .call_at(5)
+        .expect("the imported-type call binds");
+    assert_eq!(
+        (edge.src.as_str(), edge.dst.as_str(), edge.tier.as_str()),
+        (
+            "src/consumer.py::handle",
+            "src/one/svc.py::Service.run",
+            "inferred"
+        )
     );
 }

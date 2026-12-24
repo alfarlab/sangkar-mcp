@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sangkar_core::budget::budget_floor_of;
 use sangkar_core::config::load_config;
 use sangkar_core::cursor::Cursor;
-use sangkar_core::envelope::{Envelope, Status, TestCensus, TestCensusEntry};
+use sangkar_core::envelope::{Envelope, Status, TestCensus, TestCensusEntry, wire_value};
 use sangkar_core::errors::AppError;
 use sangkar_domain::diff::sha256_hex;
 use sangkar_domain::risk::{ChangedFacts, HIGH_FROM, ImpactedFacts, MEDIUM_FROM, RiskScore, score};
@@ -53,8 +53,8 @@ const KEY: &str = "impact-test-cursor-key-0123456789abcdefghij";
 
 /// The clock each capture ran under: `stale_checked_at` is the one field that differs between the
 /// three `impact` goldens of one generation.
-const NOW_EXPLICIT: &str = "2026-11-24T04:44:43.225Z";
-const NOW_BASE: &str = "2026-11-24T04:44:43.364Z";
+const NOW_EXPLICIT: &str = "2026-12-24T07:51:23.607Z";
+const NOW_BASE: &str = "2026-12-24T07:51:23.591Z";
 const NOW_PAGE: &str = "2026-11-24T04:44:43.507Z";
 /// The clock the non-golden tests read; any instants work, none of them is compared.
 const NOW_TEST: &str = "2026-11-24T05:00:00.000Z";
@@ -64,10 +64,10 @@ const NOW_BASE_CLOCK: fn() -> String = || NOW_BASE.to_owned();
 const NOW_PAGE_CLOCK: fn() -> String = || NOW_PAGE.to_owned();
 const NOW_TEST_CLOCK: fn() -> String = || NOW_TEST.to_owned();
 
-/// The digest the captured `impact.page` token carries for
+/// The 16-character head of the digest the captured `impact.page` token carries for
 /// `{paths: ["src/chain.ts"], base: "", depth: 2, budget: 500}` — the assertion that pins the bare,
-/// 32-character spelling and the key order in one value (`rust/tests/golden/polyglot/impact.page.json`).
-const GOLDEN_ARGS_HASH: &str = "26d2c2429fb6e780a9d37cc3851850ad";
+/// 16-character spelling and the key order in one value (`rust/tests/golden/polyglot/impact.page.json`).
+const GOLDEN_ARGS_HASH: &str = "26d2c2429fb6e780";
 
 /// A temporary directory that removes itself, so the suite leaves no fixture and no repository behind.
 struct TempTree(PathBuf);
@@ -357,6 +357,10 @@ impl Fixture {
         fixture.node(28, "src/duplicate.ts", "function", "encodeTwice");
         fixture.inbound_edge(27, 28, "calls", "extracted");
         fixture.metrics(28, 3, Some(1), false);
+        // The captured graph's health pass measured this widest dependant's coupling as 3/3
+        // (instability 0.50) and marked it inside a dependency cycle.
+        fixture.coupling(28, 3, 3);
+        fixture.cycle_member(28, 7);
         fixture.unresolved.push(UnresolvedRef {
             id: 1,
             file_id: 1,
@@ -736,25 +740,26 @@ fn impacted_ids(envelope: &Envelope<Value>) -> Vec<i64> {
         .collect()
 }
 
-/// The envelope as the capture recorded it: without the static `next_tools` and without
-/// `read_status.decisive`, the two fields a composition root sets and a handler may not compare.
+/// The envelope as the capture recorded it, projected through the shared wire rule: the
+/// composition root owns `next_tools` and `read_status.decisive`, and absent means null on the
+/// wire.
 fn as_captured(envelope: &Envelope<Value>) -> Value {
     let mut value = serde_json::to_value(envelope).expect("the envelope is JSON");
+    wire_value(&mut value, NAME);
+    mask_stale_checked_at(&mut value);
     value
-        .as_object_mut()
-        .expect("an envelope object")
-        .shift_remove("next_tools");
-    if let Some(status) = value["read_status"].as_object_mut() {
-        status.remove("decisive");
-    }
-    value
+}
+
+/// `stale_checked_at` is the wall clock `check_freshness` read, so it differs on every run; the
+/// comparison keeps the key and its presence while masking the instant.
+fn mask_stale_checked_at(value: &mut Value) {
+    value["read_status"]["stale_checked_at"] = Value::String("<per-run>".to_owned());
 }
 
 /// The same projection on the captured side, so the comparison is apples to apples.
 fn golden_as_captured(mut captured: Value) -> Value {
-    if let Some(status) = captured["read_status"].as_object_mut() {
-        status.remove("decisive");
-    }
+    wire_value(&mut captured, NAME);
+    mask_stale_checked_at(&mut captured);
     captured
 }
 
@@ -829,12 +834,13 @@ fn the_manifest_keeps_the_description_verbatim_and_the_documented_arguments() {
 }
 
 #[test]
-fn the_args_hash_is_32_bare_hex_characters_and_ignores_the_cursor() {
+fn the_args_hash_is_16_bare_hex_characters_and_ignores_the_cursor() {
     let paths = vec!["src/chain.ts".to_owned()];
     let digest = args_hash_of(&paths, "", 2, 500);
 
-    // Three properties, all contract: bare (no `sha256:` prefix), lowercase hex, 32 characters.
-    assert_eq!(digest.len(), 32, "the digest is truncated to 32 characters");
+    // The phase_0 cursor contract gives every tool the same bare lowercase 16-hex digest from
+    // `args_digest`, so this tool's `argsHash` matches the other handlers' shape.
+    assert_eq!(digest.len(), 16, "the digest is truncated to 16 characters");
     assert!(
         digest
             .chars()
@@ -850,7 +856,7 @@ fn the_args_hash_is_32_bare_hex_characters_and_ignores_the_cursor() {
     assert!(
         sha256_hex(br#"{"paths":["src/chain.ts"],"base":"","depth":2,"budget":500}"#)
             .starts_with(&digest),
-        "the 32 characters are the head of the full digest"
+        "the 16 characters are the head of the full digest"
     );
 
     // Every argument is part of the identity: a different budget, a different base or a different
@@ -944,22 +950,21 @@ fn an_explicit_change_set_reports_hop_via_and_tier_per_dependant() {
 
     assert_eq!(result.read_status.generation, GENERATION);
     assert_eq!(result.read_status.indexed_at, INDEXED_AT);
-    assert_eq!(
-        result.read_status.stale_checked_at.as_deref(),
-        Some(NOW_TEST)
-    );
-    // An explicit change set was never compared to the working tree, so freshness is not claimed.
-    assert!(result.read_status.stale);
     assert!(
         result
             .read_status
-            .stale_reason
+            .stale_checked_at
             .as_deref()
-            .is_some_and(|reason| reason.contains("explicitly"))
+            .is_some_and(|stamp| stamp.ends_with('Z'))
     );
+    // An explicit `paths` list no longer invents a staleness claim: `read_status` is the domain
+    // freshness check's verdict, and this fixture has no bytes on disk that differ from the index.
+    assert!(!result.read_status.stale);
+    assert_eq!(result.read_status.stale_reason, None);
+    // With the verdict fresh, the complete scope and its empty unresolved set support `eq`.
     assert_eq!(
         result.totals,
-        sangkar_core::envelope::Totals::new(sangkar_core::envelope::TotalRelation::Gte)
+        sangkar_core::envelope::Totals::new(sangkar_core::envelope::TotalRelation::Eq)
             .with_total("impacted", Some(2))
             .with_unresolved_material(0)
     );
@@ -1108,10 +1113,10 @@ fn a_removed_path_appears_in_changed_with_zero_symbols() {
     assert_eq!(payload["impacted"], serde_json::json!([]));
     // A deletion is a changed file the graph can explain, not an unmatched one.
     assert_eq!(payload["unmatched_files"], serde_json::json!([]));
-    assert_eq!(
-        result.read_status.stale_reason.as_deref(),
-        Some("1 path removed since index")
-    );
+    // The removal stays in the change set, while freshness is the domain check's verdict: a path
+    // with no bytes to read is not a changed indexed file, so the answer is fresh.
+    assert!(!result.read_status.stale);
+    assert_eq!(result.read_status.stale_reason, None);
     assert!(
         result
             .summary
@@ -1213,7 +1218,7 @@ fn a_cursor_from_another_call_is_refused_before_any_work_is_done() {
     let foreign = ctx.cursor.sign(&sangkar_core::cursor::CursorPayload {
         generation: GENERATION.to_owned(),
         tool: "trace".to_owned(),
-        args_hash: "0".repeat(32),
+        args_hash: "0".repeat(16),
         position: 0,
     });
     let mismatch = handle(
@@ -1240,7 +1245,7 @@ fn a_cursor_from_another_call_is_refused_before_any_work_is_done() {
     let stale = ctx.cursor.sign(&sangkar_core::cursor::CursorPayload {
         generation: "g-old".to_owned(),
         tool: NAME.to_owned(),
-        args_hash: "0".repeat(32),
+        args_hash: "0".repeat(16),
         position: 0,
     });
     let expired = handle(
@@ -1646,5 +1651,82 @@ fn a_change_set_that_reaches_a_cycle_reports_the_uplift_and_the_cycle_driver() {
             "8 changed symbols span 1 files",
             "7 changed symbols have no reachable test"
         ])
+    );
+}
+
+#[test]
+fn an_uncommitted_but_indexed_file_is_not_stale() {
+    let tree = git_repo();
+    let root = tree.path();
+    let base = head_of(root);
+    write_file(root, "src/a.ts", "export function alpha() { return 2; }\n");
+    let mut fixture = Fixture::new();
+    fixture.base_commit = Some(base);
+    fixture.file_with_digest(
+        "src/a.ts",
+        "typescript",
+        "export function alpha() { return 2; }\n",
+    );
+    fixture.node(1, "src/a.ts", "function", "alpha");
+    fixture.metrics(1, 0, Some(0), false);
+    let ctx = context(fixture, root, NOW_TEST_CLOCK, cursor());
+
+    let result = handle(&ctx, &ImpactArgs::default());
+    assert_eq!(result.status, Status::Ok, "{:?}", result.error);
+    let payload = payload_of(&result);
+    assert_eq!(
+        payload["changed"],
+        serde_json::json!([
+            {"path": "src/a.ts", "state": "modified", "symbols": 1, "entry_point": false}
+        ]),
+        "git sees the uncommitted change"
+    );
+    assert!(!result.read_status.stale);
+    assert_eq!(result.read_status.stale_reason, None);
+    assert!(
+        result
+            .read_status
+            .stale_checked_at
+            .as_deref()
+            .is_some_and(|stamp| stamp.ends_with('Z'))
+    );
+}
+
+#[test]
+fn a_file_edited_after_indexing_is_stale_with_files_changed() {
+    let tree = TempTree::new("edited");
+    let root = tree.path();
+    write_file(root, "src/a.ts", "// indexed\n");
+    let mut fixture = Fixture::new();
+    fixture.file_with_digest("src/a.ts", "typescript", "// indexed\n");
+    fixture.node(1, "src/a.ts", "function", "alpha");
+    fixture.metrics(1, 0, Some(0), false);
+    write_file(root, "src/a.ts", "// edited after indexing\n");
+    let ctx = context(fixture, root, NOW_TEST_CLOCK, cursor());
+
+    let result = handle(&ctx, &ImpactArgs::default());
+    assert_eq!(result.status, Status::Ok, "{:?}", result.error);
+    assert!(result.read_status.stale);
+    assert_eq!(
+        result.read_status.stale_reason.as_deref(),
+        Some("1 file changed since index")
+    );
+    assert!(
+        result
+            .read_status
+            .stale_checked_at
+            .as_deref()
+            .is_some_and(|stamp| stamp.ends_with('Z'))
+    );
+    let payload = payload_of(&result);
+    assert_eq!(
+        payload["changed"],
+        serde_json::json!([
+            {"path": "src/a.ts", "state": "modified", "symbols": 1, "entry_point": false}
+        ])
+    );
+    assert_eq!(
+        result.totals.relation(),
+        sangkar_core::envelope::TotalRelation::Gte
     );
 }

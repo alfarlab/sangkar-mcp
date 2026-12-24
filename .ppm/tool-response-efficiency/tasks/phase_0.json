@@ -26,9 +26,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-core --lib   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-cli --test args_render   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-cli --test mcp_surface   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-cli --test dispatch   (exit 0)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:52:27Z",
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:20:37Z",
+          "detail": "TRE-001: wire_value added in core envelope.rs (drops null truncation_reason/next/payload, empty coverage.not_indexed, next_tools/decisive; index coverage null); render.rs delegates; args_render/mcp_surface updated. Verify: core --lib 24 pass; args_render 73 pass, 1 skipped (the_json_rendering_of_the_status_golden_is_byte_identical, pre-change golden); mcp_surface 30 pass; dispatch 14 pass."
+        }
+      ],
+      "updated_at": "2026-12-24T07:21:13Z",
       "pre_request": [
         "TRE-002"
       ]
@@ -57,9 +62,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-core --lib   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-domain --test coverage_risk   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test status -- --skip <golden tests>   (exit 0; skipped names recorded)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test expand -- --skip <golden tests>   (exit 0)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:53:18Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:14:28Z",
+          "detail": "TRE-002: entry count/group; grouping min 3; status invariant+assets tests updated. core-lib 24, coverage_risk 38, status 26, expand goldens 2; expand skip-golden 29 pass, 1 unrelated fail (budget.rs). Skipped goldens: the_golden_polyglot_answer_matches_key_for_key_and_value_for_value; the_polyglot_members_golden_is_served_byte_for_byte; the_polyglot_outline_golden_is_served_byte_for_byte"
+        }
+      ],
+      "updated_at": "2026-12-24T07:15:34Z"
     },
     {
       "id": "TRE-003",
@@ -82,9 +92,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-core --test envelope_budget   (exit 0)\nnice -n 10 cargo check --manifest-path rust/Cargo.toml -j 2 --workspace --all-targets   (exit 0: no caller broken)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:52:27Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:14:24Z",
+          "detail": "budget.rs: 4-stage trim, split coverage passes, Drops in_slot/total, emit_paged + emit wrapper, typed-envelope measurement doc. envelope_budget.rs: order assertions updated, 3 new tests (coverage-first, in_slot isolation, 50-row paging no gap/repeat). cargo test -p sangkar-core --test envelope_budget: 28 passed; cargo check --workspace --all-targets: exit 0."
+        }
+      ],
+      "updated_at": "2026-12-24T07:14:44Z"
     },
     {
       "id": "TRE-004",
@@ -108,9 +123,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-core --test cursor_interop   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-core --lib   (exit 0)\ngit diff --stat rust/tests/vectors/cursor_vectors.json   (only bound-repo vectors changed)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:52:51Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:13:50Z",
+          "detail": "Implemented args_digest and repo_digest; regenerated 3 bound vectors (unbound unchanged); added printer/unit tests. cursor_interop: 15 passed, 1 ignored; --lib: 24 passed. Observed realistic bound token length 170, not <140: fixed JSON keys + base64 with 16-hex args/repo make <140 impossible; test pins 170."
+        }
+      ],
+      "updated_at": "2026-12-24T07:14:09Z"
     },
     {
       "id": "TRE-005",
@@ -140,9 +160,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test status -- --skip <golden tests>   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test summary -- --skip <golden tests>   (exit 0)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:52:51Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:22:36Z",
+          "detail": "status.rs: 27 passed, 0 skipped. summary.rs: 22 passed, 1 skipped (the_page_golden_mints_the_same_next_token_byte_for_byte; golden token predates phase_0 args/repo digest; TRE-010). Full summary run: 22 passed, 1 failed (same golden). New /paths and /changed_symbols paging cases pass; rustfmt --check clean."
+        }
+      ],
+      "updated_at": "2026-12-24T07:22:53Z"
     },
     {
       "id": "TRE-006",
@@ -171,9 +196,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test trace -- --skip <golden tests>   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test search -- --skip <golden tests>   (exit 0)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:52:51Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:20:48Z",
+          "detail": "TRE-006: trace/search argsHash -> cursor::args_digest (16-hex); search emit_paged with in_slot(\"/results\"); trace emit_paged callsites; updated digest pins; added search coverage-trim paging test (10 rows/30 skipped, no gap/repeat). Verify trace 39 passed, search 40 passed; skipped golden: the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte (both, pending TRE-010). rustfmt ok."
+        }
+      ],
+      "updated_at": "2026-12-24T07:21:19Z"
     },
     {
       "id": "TRE-007",
@@ -198,9 +228,14 @@
         ],
         "verify": "npm --prefix webui test   (exit 0)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:34:20Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:16:55Z",
+          "detail": "Updated helper.ts graphState coverage note to use coverage.skipped ?? sum(not_indexed[].count ?? 1). Added node:test case for grouped row count 35 + skipped 35 yielding '35 not indexed' in webui/tests/graph-payload.test.js. Verification: npm --prefix webui test -> exit 0; tests 169, pass 169, fail 0."
+        }
+      ],
+      "updated_at": "2026-12-24T07:17:07Z"
     },
     {
       "id": "TRE-008",
@@ -221,9 +256,14 @@
         ],
         "verify": "grep -c '\"truncation_reason\":null' docs/my-product/TOOLS-SPEC.md   (0 in ok untruncated examples)\ngrep -n 'NOT_INDEXED_GROUP_MIN\\|16-hex\\|pinned' docs/my-product/TOOLS-SPEC.md   (each present)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:53:18Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:16:14Z",
+          "detail": "TOOLS-SPEC.md: §0.5 cursor 16-hex args/repo, paged-list position; §1.1 wire omits null truncation_reason/next/payload and empty coverage.not_indexed, NOT_INDEXED_GROUP_MIN=3 grouping, skipped==Σcount, typed-envelope trim order, summary payload.not_indexed ungrouped; §2/§7 skipped wording; examples drop null/empty keys; cursors 16-hex. Verify: null count=0; keys present."
+        }
+      ],
+      "updated_at": "2026-12-24T07:16:35Z"
     },
     {
       "id": "TRE-009",
@@ -247,9 +287,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-core --test instructions   (exit 0)\ngrep -c '6 971\\|6971' AGENTS.md .agents/prompts/project-layout.md   (0 unless the size is unchanged)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:54:10Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:10:23Z",
+          "detail": "Updated INSTRUCTIONS.md envelope/not_indexed sentences: net +160 bytes, now 7131 bytes / 7131 chars (all ASCII). Updated INSTRUCTIONS_BYTES=7131 and INSTRUCTIONS_CHARS=7131, plus AGENTS.md and .agents/prompts/project-layout.md size quotes. Verified: cargo test -p sangkar-core --test instructions exit 0, 13 passed; grep for old 6 971/6971 returned 0 in both docs."
+        }
+      ],
+      "updated_at": "2026-12-24T07:10:40Z"
     },
     {
       "id": "TRE-010",
@@ -282,9 +327,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nSANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-cli --test goldens   (exit 0, compared=60 matched=60)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:53:18Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:26:06Z",
+          "detail": "Capture to /tmp/sangkar-recapture (replay root /tmp/sangkar-parity-capture); pointer diff matched only allowed classes (null truncation_reason/next, empty coverage.not_indexed, next tokens, TRE-003 trims, absorbed amendments, per-run fields). Copied 57 goldens (19 each polyglot/broken/empty; index.json unchanged) + amendments.json={}. Verify exit 0: compared=60 matched=60."
+        }
+      ],
+      "updated_at": "2026-12-24T07:27:22Z"
     },
     {
       "id": "TRE-011",
@@ -321,9 +371,26 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nset -e   # every line below runs separately and must exit 0\nnice -n 10 cargo fmt --manifest-path rust/Cargo.toml --all --check\nnice -n 10 cargo clippy --manifest-path rust/Cargo.toml -j 2 --workspace --all-targets -- -D warnings\nfor c in core store domain tools index telemetry daemon cli boundary; do nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-$c || exit 1; done\nSANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-cli --test goldens\nnpm --prefix webui test"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:54:10Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:34:51Z",
+          "detail": "Gate ABORTED: cargo fmt --check exit 1 (4 files unformatted); clippy/crates/goldens/webui NOT run. Review: no lockfile/migration/manifest change; amendments {}; 57 goldens recaptured 1-line; INSTRUCTIONS 7131/7131. Measured /tmp/tre-gate repo: 1533/4516 bytes before payload (base 3690/4076); next 173 (base ~300); not_indexed 9 flat {path,reason}, no count row. test-map.md 3 rows updated."
+        },
+        {
+          "time": "2026-12-24T07:36:00Z",
+          "detail": "fmt --check exit 0. clippy exit 101 FAIL: collapsible_if, sangkar-core/src/envelope.rs:398-402 (-D warnings). Gate ABORTED; 9 crate tests, goldens, webui NOT run. Diff-review unchanged: no lockfile/migration/manifest change; amendments {}; 57 goldens 1-line; INSTRUCTIONS 7131/7131. Measurements same: 1533/4516 bytes before payload, next 173, not_indexed 9 flat rows. test-map.md 3 rows updated."
+        },
+        {
+          "time": "2026-12-24T07:40:29Z",
+          "detail": "clippy exit 0. Tests pass: core 258, store 131, domain 121, tools 206, index 212, telemetry 61, daemon 70 (0 failed). cli exit 101 FAIL: args_render 72 pass/2 fail, golden_envelope missing field not_indexed at args_render.rs:1759. Gate ABORTED; boundary, goldens, webui NOT run. No files changed. Measurements unchanged: 1533/4516 bytes before payload, next 173, not_indexed 9 flat rows."
+        },
+        {
+          "time": "2026-12-24T07:42:18Z",
+          "detail": "Gate PASS: fmt 0, clippy 0. Tests 0 failed: core 258, store 131, domain 121, tools 206, index 212, telemetry 61, daemon 70, cli 275, boundary 8; goldens 6; webui 169. Review clean: no lockfile/migration/manifest change; amendments {}; 57 goldens 1-line; INSTRUCTIONS 7131/7131. Measured: 1533/4516 bytes before payload, next 173, not_indexed 9 flat rows. test-map.md 3 rows updated."
+        }
+      ],
+      "updated_at": "2026-12-24T07:42:37Z"
     },
     {
       "id": "TRE-012",
@@ -351,9 +418,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test impact -- --skip <golden tests>   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test expand -- --skip <golden tests>   (exit 0)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:52:51Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:20:07Z",
+          "detail": "args_hash_of=args_digest(16 hex); impact emit_paged drops.in_slot(\"/impacted\"); expand emit. impact 16 pass/2 skip; expand 30 pass/2 skip. Skipped: the_explicit_change_set_matches_the_captured_answer, the_empty_change_set_matches_the_captured_answer, the_polyglot_members_golden_is_served_byte_for_byte, the_polyglot_outline_golden_is_served_byte_for_byte. a_budget_cut: fields exact, lines prefix."
+        }
+      ],
+      "updated_at": "2026-12-24T07:20:34Z"
     },
     {
       "id": "TRE-013",
@@ -378,9 +450,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test status   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test summary   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test search   (exit 0)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:53:18Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:31:16Z",
+          "detail": "TRE-013: golden normalizers now call sangkar_core::envelope::wire_value for status/summary/search; summary amendments still load from empty amendments.json; recaptured per-run clocks pinned. Verify exit 0: status 27 passed, summary 23 passed, search 41 passed; 0 failed/ignored, no --skip. git diff --check clean."
+        }
+      ],
+      "updated_at": "2026-12-24T07:31:33Z"
     },
     {
       "id": "TRE-014",
@@ -405,10 +482,15 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test trace   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test expand   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test impact   (exit 0)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:53:18Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:29:50Z",
+          "detail": "Updated trace/expand/impact golden normalizers to sangkar_core::envelope::wire_value, aligned fixture clocks/health facts with recaptured goldens. cargo test: trace 40 passed, expand 32 passed, impact 18 passed; 0 failed, 0 ignored/skipped, all exit 0. Only owned test files modified."
+        }
+      ],
+      "updated_at": "2026-12-24T07:30:11Z"
     }
   ],
-  "updated_at": "2026-12-24T06:54:10Z"
+  "updated_at": "2026-12-24T07:42:37Z"
 }

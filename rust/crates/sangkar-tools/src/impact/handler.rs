@@ -6,7 +6,7 @@
 //! injected digest source — a handler has no connection), the blast radius is one inbound walk
 //! through [`sangkar_domain::neighbors::expand`], the risk number is [`sangkar_domain::risk`],
 //! coverage is [`sangkar_domain::coverage`], the unresolved breakdown is
-//! [`sangkar_domain::unresolved`] and sizing is [`sangkar_core::budget::emit`]. This file decides
+//! [`sangkar_domain::unresolved`] and sizing is [`sangkar_core::budget::emit_paged`]. This file decides
 //! *which* of those to call, in *what order*, and how their facts become the documented payload.
 //!
 //! ## The decisions this file makes, in the order a call meets them
@@ -15,9 +15,8 @@
 //!   can bind and no absence can be claimed, so the answer is `bootstrapping` with a retry interval
 //!   rather than a refusal.
 //! - **`args_hash_of` hashes the resolved identity**: `{paths, base, depth, budget}` as compact JSON,
-//!   in that key order, truncated to 32 hex characters with no `sha256:` prefix. All three
-//!   properties are wire contract — the cursor's `argsHash` member is the same 32 characters
-//!   (`rust/tests/parity/README.md`).
+//!   in that key order, cut by [`sangkar_core::cursor::args_digest`] to 16 hex characters with no
+//!   `sha256:` prefix. The cursor's `argsHash` member is the same 16 characters for every tool.
 //! - **a cursor is verified before any work.** A stale or foreign token must never be answered with
 //!   a partial page that looks like a real one (`DATABASE.md` §8), so the refusal returns before the
 //!   change set is read or the graph walked.
@@ -43,9 +42,9 @@
 //!   invent a blast radius for a deletion. This is the filed bug
 //!   `tests/tools-impact.test.ts:695-700` names — before it, a deletion was only the number
 //!   `changeSet.removed.length`, and a review could not see what the change set contained.
-//! - **freshness is never assumed.** With an explicit `paths` argument the working tree is never
-//!   compared to the index, so `read_status.stale` is `true` and the total can only be `gte`:
-//!   the tool refuses to claim its emptiness is complete.
+//! - **freshness comes from the domain check.** `read_status` is [`check_freshness`]'s verdict —
+//!   the same check and options `status` uses — so uncommitted bytes the index already holds are
+//!   fresh, and an explicit `paths` list does not invent a separate staleness claim.
 //! - **a failed read is an error envelope with the error's own code**, never `not_found`: a failed
 //!   read is not an absence claim.
 //!
@@ -60,9 +59,8 @@
 //!   something two tools should each invent under each other.
 //! - **`read_status.indexed_at` is the served generation's `published_at`.** `sangkar_store`'s
 //!   [`GraphMeta`] carries no `indexed_at` (the phase-1 deviation on the record), and the newest
-//!   publish is the record of when the bytes being described were written. `ctx.now` speaks the
-//!   wire's ISO-8601-with-milliseconds string, so `stale_checked_at` is [`ToolContext::now`]'s value
-//!   as it stands.
+//!   publish is the record of when the bytes being described were written, and `stale_checked_at`
+//!   is the domain check's own timestamp.
 //!
 //! `println!`/`print!`/`eprintln!` never appear here: stdout carries the protocol and
 //! [`sangkar_core::log`] owns stderr.
@@ -70,8 +68,8 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
-use sangkar_core::budget::{budget_floor_of, emit};
-use sangkar_core::cursor::{CursorExpectation, CursorPayload, CursorResult};
+use sangkar_core::budget::{budget_floor_of, emit_paged};
+use sangkar_core::cursor::{CursorExpectation, CursorPayload, CursorResult, args_digest};
 use sangkar_core::envelope::{
     BootstrappingSpec, Coverage, Envelope, EnvelopeSpec, ReadStatus, TotalRelation, Totals,
     bootstrapping, fail, ok,
@@ -81,8 +79,9 @@ use sangkar_core::paths::normalize_rel;
 use sangkar_domain::coverage::{CoverageAssembly, CoverageScope, assemble, coverage_source};
 use sangkar_domain::diff::{
     ChangeEntry, ChangeSet, ChangeState, ChangedSinceOptions, ReaderDigests, UnmatchedReason,
-    changed_since, sha256_hex,
+    changed_since,
 };
+use sangkar_domain::freshness::{Freshness, FreshnessOptions, check_freshness};
 use sangkar_domain::neighbors::{Direction, NeighbourGroup, NeighbourSource, expand};
 use sangkar_domain::risk::{ChangedFacts, ImpactedFacts, RiskBand, RiskScore, score};
 use sangkar_domain::unresolved::{UnresolvedBucket, UnresolvedCensus, bucket_census};
@@ -99,9 +98,6 @@ use crate::impact::manifest::{ImpactArgs, NAME};
 /// Where an agent goes next from a blast radius: widen one node, or the callers behind it.
 const NEXT_TOOLS: [&str; 2] = ["trace", "expand"];
 
-/// 16 bytes of SHA-256 is ample for "is this the same call"; the full digest only lengthens `next`.
-const ARGS_HASH_CHARS: usize = 32;
-
 /// What an unpublished database asks a client to wait before asking again.
 const BOOTSTRAP_RETRY_MS: u64 = 1_000;
 
@@ -111,11 +107,6 @@ const UNPUBLISHED_SUMMARY: &str =
 const UNPUBLISHED_REASON: &str = "no generation has been published";
 const UNPUBLISHED_MESSAGE: &str = "impact needs a published generation to answer from";
 const UNPUBLISHED_HINT: &str = "index the repository, then call impact again";
-
-/// The one staleness sentence an explicit change set can honestly produce: the working tree was
-/// never compared to the index, so no claim about drift was made.
-const EXPLICIT_STALENESS: &str =
-    "the change set was given explicitly, so the working tree was not compared to the index";
 
 /// Why a refused call has no freshness verdict.
 const REFUSED_STALENESS: &str = "the cursor was refused before the change set was read";
@@ -392,14 +383,14 @@ fn requested_paths(paths: &[String]) -> Vec<String> {
 }
 
 /// The identity a cursor binds to: `{paths, base, depth, budget}` as compact JSON, hashed with
-/// SHA-256 and written as the first 32 characters of the bare lowercase hex digest.
+/// SHA-256 and cut to the shared 16 lowercase hex characters through [`args_digest`].
 ///
-/// Three properties are contract and none is cosmetic (`rust/tests/parity/README.md`): the digest is
-/// **bare** (no `sha256:` prefix, unlike `trace`/`summary`/`status`), **truncated** to 32 characters,
-/// and computed over an object whose key order is the insertions below. `preserve_order` keeps that
-/// order, so the text is byte-for-byte the `JSON.stringify` the TypeScript hashes. `cursor` is
-/// excluded on purpose: a page request must verify against the same call identity as the page it
-/// continues, or every resumed call would read as `cursor_mismatch`.
+/// Two properties are contract and none is cosmetic: the digest is **bare** (no `sha256:` prefix,
+/// unlike `trace`/`summary`/`status`) and computed over an object whose key order is the insertions
+/// below. `preserve_order` keeps that order, so the text is byte-for-byte the canonical string
+/// before [`args_digest`] applies the uniform 16-character cut. `cursor` is excluded on purpose: a
+/// page request must verify against the same call identity as the page it continues, or every
+/// resumed call would read as `cursor_mismatch`.
 #[must_use]
 pub fn args_hash_of(paths: &[String], base: &str, depth: u8, budget: u64) -> String {
     // `JSON.stringify({paths, base, depth, budget})`: one object, no whitespace, strings quoted by
@@ -417,8 +408,7 @@ pub fn args_hash_of(paths: &[String], base: &str, depth: u8, budget: u64) -> Str
     wire.insert("base".to_owned(), Value::String(base.to_owned()));
     wire.insert("depth".to_owned(), Value::from(depth));
     wire.insert("budget".to_owned(), Value::from(budget));
-    let digest = sha256_hex(Value::Object(wire).to_string().as_bytes());
-    digest.chars().take(ARGS_HASH_CHARS).collect()
+    args_digest(&Value::Object(wire).to_string())
 }
 
 /// The envelope's freshness block. `stale_reason` is absent exactly when the generation is fresh,
@@ -439,25 +429,40 @@ fn read_status_of(
     }
 }
 
-/// Why the tree moved since the last publish, or `None` when it did not.
-fn staleness_of(changed: usize, removed: usize) -> Option<String> {
-    if changed == 0 && removed == 0 {
-        return None;
+/// The words for the domain's freshness verdict; the changed-file count comes from the check's own
+/// `files_changed_since`, never from the change set's boundary.
+fn freshness_reason(freshness: &Freshness) -> Option<String> {
+    match freshness.stale_reason.as_deref()? {
+        "root_mismatch" => Some("the graph was built for a different project_root".to_owned()),
+        "base_commit_moved" => Some("the indexed base commit is no longer HEAD".to_owned()),
+        "watcher_stalled" => {
+            Some("the indexer has been busy for over 10 minutes with nothing published".to_owned())
+        }
+        "files_changed" => {
+            let changed = freshness.files_changed_since;
+            Some(format!(
+                "{changed} file{} changed since index",
+                if changed == 1 { "" } else { "s" }
+            ))
+        }
+        _ => None,
     }
-    let mut parts: Vec<String> = Vec::with_capacity(2);
-    if changed > 0 {
-        parts.push(format!(
-            "{changed} file{} changed",
-            if changed == 1 { "" } else { "s" }
-        ));
+}
+
+/// The envelope's freshness block, taken from the domain verdict `status` also publishes.
+fn read_status_with_freshness(
+    generation: &str,
+    indexed_at: &str,
+    freshness: &Freshness,
+) -> ReadStatus {
+    ReadStatus {
+        generation: generation.to_owned(),
+        indexed_at: indexed_at.to_owned(),
+        stale: freshness.stale,
+        stale_reason: freshness_reason(freshness),
+        stale_checked_at: freshness.stale_checked_at.clone(),
+        decisive: None,
     }
-    if removed > 0 {
-        parts.push(format!(
-            "{removed} path{} removed",
-            if removed == 1 { "" } else { "s" }
-        ));
-    }
-    Some(format!("{} since index", parts.join(" and ")))
 }
 
 /// The census of the rows `assemble` already returned, never a second query: `total` is that
@@ -750,8 +755,19 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
         }
     }
 
+    // The freshness verdict is the same domain check `status` runs: it is computed only after the
+    // cursor is accepted, so a refusal still costs no read, and it does not depend on the change set.
+    let freshness = check_freshness(
+        ctx.reader.as_ref(),
+        &FreshnessOptions {
+            now_ms: None,
+            repo_root: Some(ctx.config.repo_root.as_path()),
+        },
+    );
+
     // The change set is the diff when no explicit paths were given; `changed_since` reads the
-    // reader's own digests, so this stays a handler with no connection.
+    // reader's own digests, so this stays a handler with no connection. It is the payload's source
+    // of changed paths only, not the freshness verdict.
     let change_set: Option<ChangeSet> = if paths.is_empty() {
         Some(changed_since(
             &ctx.config.repo_root,
@@ -788,10 +804,6 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
     let removed = change_set
         .as_ref()
         .map_or(0, |changes| changes.removed.len());
-    let staleness: Option<String> = match &change_set {
-        Some(_) => staleness_of(changed_paths.len(), removed),
-        None => Some(EXPLICIT_STALENESS.to_owned()),
-    };
 
     let mut unmatched: BTreeMap<String, UnmatchedFileRow> = BTreeMap::new();
     if let Some(changes) = &change_set {
@@ -944,7 +956,7 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
         &CoverageScope {
             paths: Some(changed_paths),
             generation: generation.clone(),
-            stale: staleness.is_some(),
+            stale: freshness.stale,
             file_ids: None,
             include_tests: false,
         },
@@ -989,17 +1001,17 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
         AppError::internal(format!("the impact payload is not serialisable: {error}"))
     })?;
 
-    let read_status = read_status_of(&generation, &indexed_at, &checked_at, staleness.as_deref());
+    let read_status = read_status_with_freshness(&generation, &indexed_at, &freshness);
     let totals = totals_of(impacted.len(), unresolved_material, assembly.relation);
     let spec = EnvelopeSpec::new(summary.clone(), read_status, assembly.coverage.clone())
         .with_totals(totals.clone())
         .with_next_tools(NEXT_TOOLS);
     let envelope = ok(payload, spec);
 
-    // `emit` is the only place a payload is cut, and the position it mints counts every list it
-    // shrank — so the continuation that is true for *this* list is restated from what survived.
-    let minted = emit(envelope, budget, |dropped| {
-        let dropped = count(dropped);
+    // `emit_paged` is the only place a payload is cut, and the continuation advances by this
+    // list's own drops: trimming a nested array inside a kept row must not skip later rows.
+    let minted = emit_paged(envelope, budget, |drops| {
+        let dropped = count(drops.in_slot("/impacted"));
         let shown = count(page_length).saturating_sub(dropped);
         ctx.cursor.sign(&CursorPayload {
             generation: generation.clone(),
@@ -1045,7 +1057,7 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
             .with_hint(format!("raise the budget to at least {floor} tokens")),
             EnvelopeSpec::new(
                 summary.clone(),
-                read_status_of(&generation, &indexed_at, &checked_at, staleness.as_deref()),
+                read_status_with_freshness(&generation, &indexed_at, &freshness),
                 assembly.coverage,
             )
             .with_totals(totals)
@@ -1058,10 +1070,11 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
         return Ok(emitted);
     }
 
-    // `emit` dropped items and minted a cursor from its own drop count. The continuation that is
+    // `emit_paged` dropped items and minted a cursor from this list's drops. The continuation that is
     // true for *this* list is the offset of the row after the last one actually shown, so it is
-    // restated from the payload `emit` returned; `next` and `summary` are the two contract fields
-    // defined as "derived from the truncation", and nothing about the size decision is re-done here.
+    // restated from the payload `emit_paged` returned; `next` and `summary` are the two contract
+    // fields defined as "derived from the truncation", and nothing about the size decision is
+    // re-done here.
     let shown = emitted
         .payload
         .as_ref()

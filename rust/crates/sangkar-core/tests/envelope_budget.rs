@@ -8,7 +8,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use sangkar_core::budget::{BYTES_PER_TOKEN, MAX_BUDGET_TOKENS, budget_floor_of, emit};
+use sangkar_core::budget::{BYTES_PER_TOKEN, MAX_BUDGET_TOKENS, budget_floor_of, emit, emit_paged};
 use sangkar_core::cursor::{Cursor, CursorExpectation, CursorPayload, CursorResult};
 use sangkar_core::envelope::{
     BootstrappingSpec, Coverage, DEFAULT_BOOTSTRAP_MESSAGE, Envelope, EnvelopeSpec,
@@ -369,6 +369,152 @@ fn a_payload_with_no_lists_to_shrink_is_returned_uncut_rather_than_mislabelled()
     assert_eq!(out, snapshot);
 }
 
+#[test]
+fn unpinned_coverage_goes_first_and_small_slots_keep_a_row_while_pinned_rows_survive() {
+    let pinned_a = "code_review_graph/pinned_a.xslt";
+    let pinned_b = "code_review_graph/pinned_b.xslt";
+    let mut entries = skipped(28);
+    entries.push(NotIndexedEntry::new(pinned_a, "grammar_unavailable"));
+    entries.push(NotIndexedEntry::new(pinned_b, "grammar_unavailable"));
+    let env = ok(
+        json!({
+            "items": items(40, "app"),
+            "alpha": items(3, "a"),
+            "beta": items(3, "b"),
+            "pinned_a": pinned_a,
+            "pinned_b": pinned_b,
+        }),
+        skipped_spec(&entries),
+    );
+    assert!(bytes(&env) > ALLOWANCE);
+
+    let mut captured = None;
+    let out = emit_paged(env, BUDGET_TOKENS, |drops| {
+        captured = Some(drops.clone());
+        format!("cur_{}", drops.total())
+    })
+    .expect("inside the ceiling");
+    let drops = captured.expect("the envelope was cut");
+
+    assert!(bytes(&out) <= ALLOWANCE);
+    assert!(out.truncated);
+    let payload = out.payload.as_ref().expect("payload");
+    let kept_items = array_of(payload, "/items").len();
+    let kept_alpha = array_of(payload, "/alpha").len();
+    let kept_beta = array_of(payload, "/beta").len();
+    let dropped_coverage = entries.len() - out.coverage.not_indexed.len();
+
+    // Coverage is the explanation, so it shrinks before the answer does.
+    assert!(dropped_coverage > 0, "unpinned coverage must pay first");
+    assert!(kept_items < 40);
+    assert!((1..=3).contains(&kept_alpha));
+    assert!((1..=3).contains(&kept_beta));
+
+    let kept_paths = paths_of(&out.coverage.not_indexed);
+    assert!(kept_paths.iter().any(|path| path == pinned_a));
+    assert!(kept_paths.iter().any(|path| path == pinned_b));
+
+    assert_eq!(drops.in_slot("/items"), 40 - kept_items);
+    assert_eq!(drops.in_slot("/alpha"), 3 - kept_alpha);
+    assert_eq!(drops.in_slot("/beta"), 3 - kept_beta);
+    assert_eq!(drops.in_slot("/missing"), 0);
+    assert_eq!(
+        drops.total(),
+        dropped_coverage + (40 - kept_items) + (3 - kept_alpha) + (3 - kept_beta)
+    );
+    assert_eq!(out.next, Some(format!("cur_{}", drops.total())));
+}
+
+#[test]
+fn drops_in_slot_counts_only_its_own_list_not_siblings_or_coverage() {
+    let entries = skipped(30);
+    let env = ok(
+        json!({
+            "languages": items(20, "lang"),
+            "siblings": items(5, "sib"),
+        }),
+        skipped_spec(&entries),
+    );
+    let mut captured = None;
+    let out = emit_paged(env, 500, |drops| {
+        captured = Some(drops.clone());
+        format!("cur_{}", drops.total())
+    })
+    .expect("inside the ceiling");
+    let drops = captured.expect("the envelope was cut");
+    let payload = out.payload.as_ref().expect("payload");
+    let kept_languages = array_of(payload, "/languages").len();
+    let kept_siblings = array_of(payload, "/siblings").len();
+    let dropped_coverage = entries.len() - out.coverage.not_indexed.len();
+
+    assert_eq!(drops.in_slot("/languages"), 20 - kept_languages);
+    assert_eq!(drops.in_slot("/siblings"), 5 - kept_siblings);
+    assert_eq!(drops.in_slot("/missing"), 0);
+    assert_eq!(
+        drops.total(),
+        drops.in_slot("/languages") + drops.in_slot("/siblings") + dropped_coverage
+    );
+    assert!(dropped_coverage > 0);
+}
+
+#[test]
+fn paging_from_in_slot_over_fifty_rows_with_coverage_trimming_has_no_gap_or_repeat() {
+    let rows = items(50, "app");
+    let entries = skipped(30);
+    let total_rows = rows.len();
+    let mut seen = vec![0_usize; total_rows];
+    let mut start = 0_usize;
+    let mut pages = 0_usize;
+    let mut saw_coverage_trim = false;
+
+    while start < total_rows {
+        let window_len = total_rows - start;
+        let env = ok(
+            json!({"items": rows[start..].to_vec()}),
+            skipped_spec(&entries),
+        );
+        let mut minted_position = None;
+        let out = emit_paged(env, BUDGET_TOKENS, |drops| {
+            let kept = window_len - drops.in_slot("/items");
+            let position = start + kept;
+            minted_position = Some(position);
+            format!("pos_{position}")
+        })
+        .expect("inside the ceiling");
+
+        assert!(bytes(&out) <= ALLOWANCE);
+        if out.coverage.not_indexed.len() < entries.len() {
+            saw_coverage_trim = true;
+        }
+        let payload = out.payload.as_ref().expect("payload");
+        let kept_rows = array_of(payload, "/items");
+        assert!(
+            !kept_rows.is_empty(),
+            "a page must advance at least one row"
+        );
+        if out.truncated {
+            assert_eq!(minted_position, Some(start + kept_rows.len()));
+            assert_eq!(out.next, Some(format!("pos_{}", start + kept_rows.len())));
+        } else {
+            assert_eq!(minted_position, None);
+        }
+        for row in kept_rows {
+            let id = row["id"].as_u64().expect("row id") as usize;
+            seen[id - 1] += 1;
+        }
+        start += kept_rows.len();
+        pages += 1;
+        assert!(pages <= total_rows, "paging did not converge");
+    }
+
+    assert!(pages > 1, "the budget must force more than one page");
+    assert!(saw_coverage_trim, "coverage trimming must occur on a page");
+    assert!(
+        seen.iter().all(|count| *count == 1),
+        "every row is served exactly once: {seen:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // emit: the 32 000 token ceiling
 // ---------------------------------------------------------------------------------------------
@@ -462,13 +608,19 @@ fn a_large_coverage_not_indexed_is_trimmed_until_the_envelope_fits_the_allowance
     assert!(out.coverage.not_indexed.len() < 80);
     assert!(is_prefix_of_entries(&out.coverage.not_indexed, &entries));
 
-    // The payload's own list is drained first, then the coverage list pays for the rest, and the
-    // count `emit` reports is everything that left the envelope — rows and paths alike.
+    // The explanation pays first: the unpinned skip rows shrink while the payload keeps its own
+    // list, and the count `emit` reports is everything that left the envelope — rows and paths
+    // alike.
     let payload = out.payload.as_ref().expect("payload");
     let drivers = array_of(payload, "/risk/drivers");
-    assert!(drivers.is_empty());
+    assert_eq!(
+        drivers.len(),
+        2,
+        "the answer survives while coverage shrinks"
+    );
     let dropped_rows = 2 - drivers.len();
     let dropped_paths = entries.len() - out.coverage.not_indexed.len();
+    assert!(dropped_paths > 0);
     assert_eq!(positions.len(), 1);
     assert_eq!(positions[0], dropped_rows + dropped_paths);
     assert_eq!(out.next, Some(format!("cur_{}", positions[0])));
@@ -554,15 +706,23 @@ fn a_list_a_cut_took_with_its_parent_is_not_counted_as_trimmed() {
 
     assert!(bytes(&out) <= 500 * BYTES_PER_TOKEN);
     let payload = out.payload.as_ref().expect("payload");
-    assert_eq!(array_of(payload, "/groups").len(), 0);
+    let groups = array_of(payload, "/groups").len();
+    assert_eq!(
+        groups, 1,
+        "a payload slot keeps one row before its last goes"
+    );
+    let nested = array_of(payload, "/groups/0/items").len();
+    assert!(nested > 0);
     let spill = array_of(payload, "/spill").len();
     assert!(spill > 0);
     assert!(spill < 60);
 
-    // Two groups plus the spill rows that went: counting the detached lists would report ~80 more
-    // drops than the envelope lost, and a client resuming from that count would skip rows.
+    // One group, the retained group's items, and the spill rows that went: counting the detached
+    // group's 40 children would report 40 more drops than the envelope lost, and a client
+    // resuming from that count would skip rows.
     assert_eq!(positions.len(), 1);
-    assert_eq!(positions[0], 2 + (60 - spill));
+    assert_eq!(positions[0], (2 - groups) + (40 - nested) + (60 - spill));
+    assert_ne!(positions[0], 2 + (60 - spill) + 40);
 }
 
 #[test]

@@ -14,6 +14,9 @@
 //! 3. `node_metrics` for every node, then `tested_by` (rebuilt, never patched: the `calls` edges it
 //!    reads are the authority, and a stale edge would claim a test that calls nothing), then
 //!    `tested_depth` — 1 for a node a test calls, 2 for one `calls` hop further out, `NULL` else;
+//!    then the entry points: a decorated Python handler is `is_entry = 1` with `reachable_count`
+//!    the distinct `calls`-reachable nodes (entry excluded), every other node `is_entry = 0` and
+//!    `reachable_count` `NULL`;
 //! 4. the degrees, for the two-hop neighbourhood or for the whole table;
 //! 5. the FTS mirror delta by rowid, or a rebuild from the mirror when the delta covers more than
 //!    [`FTS_REBUILD_FRACTION`] of `node`;
@@ -24,16 +27,15 @@
 //!    `published`, then the `meta` keys the read path serves — in the same transaction as the
 //!    generation, so no reader can see a publish without the identity it describes.
 //!
-//! What this pass does **not** write: `is_entry` and `reachable_count`. Both columns exist on
-//! `node_metrics`, and neither is a write-path derivation — the source reads them from the query
-//! side, so inventing a pass here would fill them with values nothing asked for. The coupling columns
-//! are the other case: `ca`, `ce`, `scc_id` and `in_cycle` are stamped by step 6 on every publish,
-//! because `instability` and the circular-dependency answer are read straight from them.
+//! `reachable_count` stays `NULL` for every node that is not an entry point: the reader models it as
+//! an `Option`, so `NULL` means "not computed" rather than zero. The coupling columns `ca`, `ce`,
+//! `scc_id` and `in_cycle` are stamped by step 6 on every publish, because `instability` and the
+//! circular-dependency answer are read straight from them.
 //!
 //! Everything happens inside the caller's [`Transaction`]: this module opens, commits and rolls back
 //! nothing, so a failure anywhere discards the whole stage instead of publishing part of a graph.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
 use sangkar_core::errors::AppError;
 use sangkar_core::log;
@@ -57,6 +59,43 @@ const NEIGHBOURHOOD_LIMIT: usize = 5_000;
 /// Bound on one `IN (...)` list, well under SQLite's variable ceiling. The health pass reuses it as
 /// the bound on one batch of column writes.
 pub(crate) const ID_BATCH: usize = 400;
+
+/// Decorated handlers whose callee's last segment marks a Python entry point (FastAPI, Flask,
+/// Celery, Click). Matching by name is the product contract; resolving the import to a framework is
+/// the upgrade the matcher cannot make without a module graph.
+pub const ENTRY_DECORATORS: [&str; 13] = [
+    "get",
+    "post",
+    "put",
+    "delete",
+    "patch",
+    "head",
+    "options",
+    "route",
+    "api_route",
+    "websocket",
+    "task",
+    "shared_task",
+    "command",
+];
+
+/// Only a `.py` function or method can be a decorated Python handler; the same decorator name on a
+/// TypeScript class member is a different language's convention.
+const SELECT_PY_HANDLERS: &str = concat!(
+    "SELECT n.id AS id, n.props AS props FROM node n JOIN file f ON f.id = n.file_id",
+    " WHERE f.path GLOB '*.py' AND n.kind IN ('function', 'method') ORDER BY n.id"
+);
+
+/// A replay of a previous publish must not keep an entry flag or count that no longer holds; every
+/// node not re-derived below keeps the reader's "not computed" meaning for `reachable_count`.
+const CLEAR_ENTRY_POINTS: &str = "UPDATE node_metrics SET is_entry = 0, reachable_count = NULL";
+
+/// One entry point's derived values, written after [`CLEAR_ENTRY_POINTS`] reset the rest.
+const SET_ENTRY_POINT: &str =
+    "UPDATE node_metrics SET is_entry = 1, reachable_count = ?2 WHERE node_id = ?1";
+
+const SELECT_CALLS_FROM: &str =
+    "SELECT dst_id FROM edge WHERE src_id = ?1 AND kind = 'calls' ORDER BY dst_id";
 
 /// The degree of a node is a count over its own edges, so it is one correlated subquery each. An
 /// edge is counted from both ends: `in_degree` counts the rows that land on the node, `out_degree`
@@ -359,6 +398,7 @@ pub fn finalize_generation(
     tx.execute(INSERT_MISSING_METRICS, [])
         .map_err(|error| failed("writing the missing metrics rows", error))?;
     derive_tested(tx)?;
+    derive_entry_points(tx)?;
 
     let metrics = if scope_all {
         tx.execute(DEGREE_UPDATE, [])
@@ -475,6 +515,94 @@ fn derive_tested(tx: &Transaction<'_>) -> Result<(), AppError> {
     tx.execute(SET_DEPTH_TWO, [])
         .map_err(|error| failed("marking the nodes one hop behind a test", error))?;
     Ok(())
+}
+
+/// `is_entry` and `reachable_count`: a `.py` function or method listing an [`ENTRY_DECORATORS`]
+/// callee in `props.decorators` is an entry point, and its `reachable_count` is the number of
+/// distinct nodes reachable from it over outgoing `calls` edges with the entry itself excluded. Every
+/// other node is reset to `is_entry = 0` and `reachable_count = NULL` so a publish that removes a
+/// decorator does not leave stale values behind.
+///
+/// One prepared statement per shape: the handler list and the clears are executed once, the calls
+/// read is bound per BFS hop and the update per entry point, never rebuilt inside the loop.
+fn derive_entry_points(tx: &Transaction<'_>) -> Result<(), AppError> {
+    tx.execute(CLEAR_ENTRY_POINTS, [])
+        .map_err(|error| failed("clearing the entry points", error))?;
+    let mut select_handlers = tx
+        .prepare(SELECT_PY_HANDLERS)
+        .map_err(|error| failed("preparing the Python handler read", error))?;
+    let rows = select_handlers
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?))
+        })
+        .map_err(|error| failed("reading the Python handlers", error))?;
+    let handlers = rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| failed("reading the Python handlers", error))?;
+    drop(select_handlers);
+
+    let mut select_calls = tx
+        .prepare(SELECT_CALLS_FROM)
+        .map_err(|error| failed("preparing the calls read", error))?;
+    let mut update_entry = tx
+        .prepare(SET_ENTRY_POINT)
+        .map_err(|error| failed("preparing the entry point update", error))?;
+    for (node_id, props) in handlers {
+        let Some(props) = props.as_deref() else {
+            continue;
+        };
+        if !is_entry_handler(props) {
+            continue;
+        }
+        let mut visited = BTreeSet::new();
+        visited.insert(node_id);
+        let mut queue = VecDeque::new();
+        queue.push_back(node_id);
+        while let Some(current) = queue.pop_front() {
+            let targets = select_calls
+                .query_map([current], |row| row.get::<_, i64>(0))
+                .map_err(|error| failed("reading call targets", error))?;
+            for target in targets {
+                let target = target.map_err(|error| failed("reading call targets", error))?;
+                if visited.insert(target) {
+                    queue.push_back(target);
+                }
+            }
+        }
+        // The entry point is seeded into `visited` only so a cycle back to it terminates; it is not
+        // one of its own reachable nodes.
+        let reachable = as_i64(visited.len().saturating_sub(1));
+        update_entry
+            .execute(params![node_id, reachable])
+            .map_err(|error| failed("writing an entry point", error))?;
+    }
+    Ok(())
+}
+
+/// Whether `props` carries at least one decorator whose callee names an entry decorator.
+fn is_entry_handler(props: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(props) else {
+        return false;
+    };
+    value
+        .get("decorators")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|entries| {
+            entries
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(is_entry_decorator)
+        })
+}
+
+/// Matches the decorator's callee last segment, the text before `(` and after the last `.`.
+fn is_entry_decorator(decorator: &str) -> bool {
+    // ponytail: name-only match, upgrade = check the decorator's import resolves to a framework.
+    let callee = decorator
+        .split_once('(')
+        .map_or(decorator, |(before, _)| before);
+    let last = callee.rsplit('.').next().unwrap_or(callee).trim();
+    ENTRY_DECORATORS.contains(&last)
 }
 
 /// The nodes whose degree has to be recounted: the touched set plus two hops of `edge` around it.

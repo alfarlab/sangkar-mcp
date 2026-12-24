@@ -465,7 +465,7 @@ export function graphState(envelope) {
   const { status, totals = {}, coverage = {}, read_status: read = {}, truncated, truncation_reason: reason } = envelope;
   const notes = [];
   if (coverage.complete === false) {
-    notes.push(`Incomplete coverage: ${coverage.not_indexed?.length ?? 0} not indexed, ${coverage.failed ?? 0} failed.`);
+    notes.push(`Incomplete coverage: ${coverage.skipped ?? coverage.not_indexed?.reduce((n, row) => n + (row.count ?? 1), 0) ?? 0} not indexed, ${coverage.failed ?? 0} failed.`);
   }
   if (truncated) notes.push(`Truncated${reason ? ` (${reason})` : ''}: showing the rows returned.`);
   if (coverage.unresolved_edges > 0) notes.push(String(coverage.unresolved_edges) + ' unresolved edges in scope.');

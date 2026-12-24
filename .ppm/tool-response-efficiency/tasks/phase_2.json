@@ -23,9 +23,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-index --test persist_finalize   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-index --test census   (exit 0; polyglot has no decorated Python, census unchanged)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:54:52Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T08:13:02Z",
+          "detail": "finalize.rs: decorated .py function/method handlers (ENTRY_DECORATORS) get is_entry=1 and reachable_count via iterative calls BFS (entry excluded, cycles terminate); all other nodes reset to 0/NULL. Module comment updated. Added 4 persist_finalize tests. Verified: persist_finalize 17 passed, census 2 passed (exit 0). Prepared via tx.prepare (Conn::prepared not reachable from &Transaction)."
+        }
+      ],
+      "updated_at": "2026-12-24T08:13:20Z"
     },
     {
       "id": "TRE-202",
@@ -49,9 +54,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-index --test extract_sites --test extract_declare   (exit 0)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:35:52Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T08:16:50Z",
+          "detail": "Added ExtractResult.type_facts (TypeFacts: params/attrs keyed by qn) and Python annotation/assignment extraction in extract/sites.rs + extract/mod.rs; non-Python stays empty. Added extract_sites tests for recorded/rejected forms and non-Python. Verification: cargo test -p sangkar-index --test extract_sites --test extract_declare -> 36 passed, exit 0."
+        }
+      ],
+      "updated_at": "2026-12-24T08:17:12Z"
     },
     {
       "id": "TRE-203",
@@ -77,9 +87,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-index --test resolve   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-index --test census   (exit 0 or a reported delta within allowed_delta)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:35:52Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T08:22:07Z",
+          "detail": "Done: resolve.rs FileUnit.type_facts + SymbolIndex facts; receiver_scope/receiver_class resolve self.attr attrs and bare-param facts via class lookup (same file, imports, global), inferred tier, ambiguous class short-circuits; inherited_hits checks class direct methods. Added 5 resolve tests. Verified: resolve 42 passed (exit 0), census 2 passed (exit 0, no delta)."
+        }
+      ],
+      "updated_at": "2026-12-24T08:22:23Z"
     },
     {
       "id": "TRE-204",
@@ -106,9 +121,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-index --test census   (exit 0)\nSANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-cli --test goldens   (exit 0)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:54:48Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T08:23:41Z",
+          "detail": "Census and goldens both pass unchanged: no move caused by new Python edges. Census 2/2 passed (exit 0); goldens 6/6 passed with SANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture (exit 0). No files edited; polyglot census stays files=15 nodes=80 edges=114 unresolved=26."
+        }
+      ],
+      "updated_at": "2026-12-24T08:23:58Z"
     },
     {
       "id": "TRE-205",
@@ -135,9 +155,14 @@
         ],
         "verify": "grep -n 'receiver_type_unknown' .agents/prompts/gaps-n-future-works.md   (shows the new measured value and date)\ngit -C /home/aldi-rudexylo/Documents/Works/rudexylo/cognesia-server status --porcelain .sangkar   (empty: target repo untouched)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:36:35Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T08:25:46Z",
+          "detail": "2026-12-24 measured /home/ljosalfar-server/Documents/apps/labs/cognesia @60ba2b7 (677 py; cognesia-server absent), /tmp/tre-measure g-a344fc: 681 files, 5689 nodes, 12132 edges, 20078 unresolved (material 8617), receiver_type_unknown 6799, builtin_stdlib 1856, 149 entry points (summary lists 10), 3 flows. Updated gaps-n-future-works.md; DESIGN.md unchanged. Target .sangkar absent."
+        }
+      ],
+      "updated_at": "2026-12-24T08:26:04Z"
     },
     {
       "id": "TRE-206",
@@ -167,9 +192,22 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nset -e   # every line below runs separately and must exit 0\nnice -n 10 cargo fmt --manifest-path rust/Cargo.toml --all --check\nnice -n 10 cargo clippy --manifest-path rust/Cargo.toml -j 2 --workspace --all-targets -- -D warnings\nfor c in core store domain tools index telemetry daemon cli boundary; do nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-$c || exit 1; done\nSANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-cli --test goldens\nnpm --prefix webui test"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:54:48Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T08:35:34Z",
+          "detail": "Gate FAIL fmt1(health.rs:56) clippy101(extract/sites.rs:345,persist/finalize.rs:587). Tests pass: c258 s131 d123 t217 i224 tel61 dae70 cli275 b8=1367p/2i; goldens6; webui169. Items 1 pass;2 span pass/stdlib FAIL (json.loads/re.compile raw_target short->receiver_type_unknown);3 pass next171 vs ~300;4-6 pass;7 partial skip=880=total, check_freshness status/summary/impact only. Prompt 2 files edited."
+        },
+        {
+          "time": "2026-12-24T08:42:45Z",
+          "detail": "Gate PASS fmt0 clippy0. Tests c258 s131 d123 t217 i224 tel61 dae70 cli275 b8=1367p/2i; goldens6; webui169. Item2 live PASS: builtin_stdlib 1856->2797, receiver_unknown 6799->5858, material 8617->7676; builder.py census 57/20; json.loads builtin_stdlib. Items1,3-6 pass;7 PASS per plan scope. ISSUE gaps-n-future-works.md old 1856/6799/8617 now stale (not owned). Prompt edits stand."
+        },
+        {
+          "time": "2026-12-24T08:43:26Z",
+          "detail": "GATE PASS: fmt/clippy 0; 1367 tests pass/2 ignored across 9 crates; goldens 6; webui 169. Items 1-7 verified; stdlib bucket fix moved 941 rows to builtin_stdlib. gaps-n-future-works.md updated to 5858/2797/7676."
+        }
+      ],
+      "updated_at": "2026-12-24T08:43:31Z"
     },
     {
       "id": "TRE-207",
@@ -195,10 +233,15 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-cli --test webui_api   (exit 0)\ngrep -n 'is_entry is unpopulated' docs/my-product/WEBUI.md rust/crates/sangkar-cli/src/webui/health.rs   (no match)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:54:48Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T08:15:26Z",
+          "detail": "Updated ENTRY_POINTS_ABSENCE (health.rs), pin (webui_api.rs), WEBUI.md quote to: no decorated entry handler was found: entry points are detected for Python route/task/command decorators only. cargo test -p sangkar-cli --test webui_api => 9 passed (retried once after unrelated in-flight sangkar-index compile error). grep 'is_entry is unpopulated' in docs/WEBUI.md and health.rs => no match."
+        }
+      ],
+      "updated_at": "2026-12-24T08:15:42Z"
     }
   ],
-  "updated_at": "2026-12-24T06:54:52Z"
+  "updated_at": "2026-12-24T08:43:31Z"
 }

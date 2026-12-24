@@ -5,6 +5,6 @@
     "--what",
     "members"
   ],
-  "stdout": "{\"status\":\"not_found\",\"summary\":\"nothing in the graph matches \\\"src\\\"\",\"read_status\":{\"generation\":\"g-bbdd3a\",\"indexed_at\":\"2026-11-24T04:44:47.488Z\",\"stale\":false},\"coverage\":{\"complete\":false,\"indexed\":0,\"skipped\":0,\"failed\":0,\"unresolved_edges\":0,\"not_indexed\":[]},\"totals\":{\"total_relation\":\"gte\"},\"truncated\":false,\"truncation_reason\":null,\"next\":null,\"payload\":{\"target\":\"src\",\"why\":\"nothing in the index matches the target\",\"hint\":\"pass a qualified name (path::scope.name), a repo-relative path, or a folder prefix\"}}\n",
+  "stdout": "{\"status\":\"not_found\",\"summary\":\"nothing in the graph matches \\\"src\\\"\",\"read_status\":{\"generation\":\"g-bbdd3a\",\"indexed_at\":\"2026-11-24T04:44:47.488Z\",\"stale\":false},\"coverage\":{\"complete\":false,\"indexed\":0,\"skipped\":0,\"failed\":0,\"unresolved_edges\":0},\"totals\":{\"total_relation\":\"gte\"},\"truncated\":false,\"payload\":{\"target\":\"src\",\"why\":\"nothing in the index matches the target\",\"hint\":\"pass a qualified name (path::scope.name), a repo-relative path, or a folder prefix\"}}\n",
   "exit_code": 0
 }

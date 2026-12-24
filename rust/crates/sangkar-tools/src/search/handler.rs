@@ -36,17 +36,16 @@
 //!
 //! Two porting decisions are visible in the code:
 //!
-//! - **the argument digest is bare hex.** `argsHashOf` in `handler.ts` hashes the compact JSON of
-//!   `[query, kind, prefix]` and returns `digest("hex")` with no `sha256:` prefix, unlike the other
-//!   tools; that inconsistency is the wire contract the captured goldens carry and is asserted by
-//!   [`args_hash_of`]'s test.
+//! - **the argument digest is 16 hex characters.** `argsHashOf` hashes the compact JSON of
+//!   `[query, kind, prefix]`; the digest shape is shared with every tool through
+//!   `sangkar_core::cursor::args_digest`.
 //! - **`in` is spelled `in_` in Rust.** The payload key stays `in` (`#[serde(rename)]`): the field
 //!   name is not the wire name, and a client diffing two answers sees the documented object.
 
-use sha2::{Digest, Sha256};
-
-use sangkar_core::budget::{budget_floor_of, emit};
-use sangkar_core::cursor::{CursorExpectation, CursorPayload, CursorRefusal, CursorResult};
+use sangkar_core::budget::{Drops, budget_floor_of, emit_paged};
+use sangkar_core::cursor::{
+    CursorExpectation, CursorPayload, CursorRefusal, CursorResult, args_digest,
+};
 use sangkar_core::envelope::{
     BootstrappingSpec, Coverage, Envelope, EnvelopeSpec, ReadStatus, TestCensus, TotalRelation,
     Totals, bootstrapping, fail, not_found, ok,
@@ -73,6 +72,9 @@ use crate::search::manifest::{DETAIL_RANKING, NAME, SearchArgs};
 /// 200 matches is the one case the bound rather than the budget ends the list, and the summary says
 /// so instead of pretending the 200th hit was the last one.
 pub const READER_BOUND: usize = 200;
+
+/// JSON pointer of the paged result list below `payload`.
+const RESULTS_SLOT: &str = "/results";
 
 /// The payload's `mode`. Named once because the summary and the payload must not disagree.
 const MODE: &str = "bm25";
@@ -282,24 +284,21 @@ pub fn match_query_of(query: &str) -> String {
     query.to_owned()
 }
 
-/// The `argsHash` a cursor minted by this tool is pinned to: the bare hex digest of the compact JSON
-/// of `[query, kind, prefix]` (`handler.ts:128-133`).
+/// The `argsHash` a cursor minted by this tool is pinned to: the 16-hex digest of the compact JSON
+/// of `[query, kind, prefix]`.
 ///
 /// `kind` is `null` when the caller did not ask, and `prefix` is the *normalised* path, so `--path
 /// ./src/` and `--path src` hash the same and `budget`/`cursor` are deliberately absent — they decide
 /// how much of the same list is shown, not which rows are in it.
-///
-/// Public because it is wire contract, not an internal detail: the cursor a truncated answer mints
-/// carries this exact string, and `tests/search.rs` pins it against the digest inside the captured
-/// golden's own token — the one place the TypeScript's answer is recorded byte for byte.
 #[must_use]
 pub fn args_hash_of(query: &str, kind: Option<&str>, prefix: &str) -> String {
     let canonical = Value::Array(vec![
         Value::String(query.to_owned()),
         kind.map_or(Value::Null, |kind| Value::String(kind.to_owned())),
         Value::String(prefix.to_owned()),
-    ]);
-    digest_hex(&canonical)
+    ])
+    .to_string();
+    args_digest(&canonical)
 }
 
 /// The `argsHash` for a call that may carry a non-default `detail`.
@@ -322,19 +321,46 @@ pub fn args_hash_with_detail(
         kind.map_or(Value::Null, |kind| Value::String(kind.to_owned())),
         Value::String(prefix.to_owned()),
         Value::String(detail.to_owned()),
-    ]);
-    digest_hex(&canonical)
+    ])
+    .to_string();
+    args_digest(&canonical)
 }
 
-fn digest_hex(canonical: &Value) -> String {
-    let digest = Sha256::digest(canonical.to_string().as_bytes());
-    let mut hex = String::with_capacity(64);
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    for byte in digest {
-        hex.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        hex.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+/// Collapse a Python file's `module` node into its `file` node.
+///
+/// A file and its own module share a path and a line range, so a query matching both would spend
+/// two rows on one declaration. The module is dropped and the surviving `file` row takes the
+/// better (lower) rank — the earlier position and the smaller bm25 score. A `kind=module` or
+/// `kind=file` query has no twin in its filtered set, so it is unaffected.
+fn collapse_module_duplicates(filtered: Vec<FtsHit>) -> Vec<FtsHit> {
+    let same_span = |a: &FtsHit, b: &FtsHit| a.file == b.file && a.lines == b.lines;
+    let mut out = Vec::with_capacity(filtered.len());
+    for (index, hit) in filtered.iter().enumerate() {
+        let twin = match hit.kind.as_str() {
+            "file" => filtered
+                .iter()
+                .position(|other| other.kind == "module" && same_span(hit, other)),
+            "module" => filtered
+                .iter()
+                .position(|other| other.kind == "file" && same_span(hit, other)),
+            _ => None,
+        };
+        let Some(twin_index) = twin else {
+            out.push(hit.clone());
+            continue;
+        };
+        if index > twin_index {
+            continue;
+        }
+        let mut surviving = if hit.kind == "module" {
+            filtered[twin_index].clone()
+        } else {
+            hit.clone()
+        };
+        surviving.score = hit.score.min(filtered[twin_index].score);
+        out.push(surviving);
     }
-    hex
+    out
 }
 
 /// The optional filters, applied after the read and without touching the order.
@@ -740,6 +766,7 @@ fn answer(ctx: &ToolContext, args: &SearchArgs) -> Result<SearchEnvelope, AppErr
         .into_iter()
         .filter(|hit| matches(hit, args.kind.as_deref(), &prefix))
         .collect();
+    let filtered = collapse_module_duplicates(filtered);
     // `slice(start)` on a position past the end is an empty page, not a panic: a signed cursor can
     // address a list that shrank between two calls.
     let window: &[FtsHit] = usize::try_from(start)
@@ -780,12 +807,11 @@ fn answer(ctx: &ToolContext, args: &SearchArgs) -> Result<SearchEnvelope, AppErr
     let window_len = window.len();
     let generation_for_page = generation.clone();
     let hash_for_page = args_hash.clone();
-    let mint = |dropped: usize| {
-        // The kept count is `window.len() - dropped`, so the resumed page starts exactly where this
-        // one stopped. The floor at zero is there because `emit` keeps going after the results list
-        // is empty (it then trims envelope-level lists), and a signed cursor may never carry a
-        // negative position.
-        let kept = u64::try_from(window_len.saturating_sub(dropped)).unwrap_or(0);
+    let mint = |drops: &Drops| {
+        // Only rows dropped from the results list move the page boundary; coverage or sibling-slot
+        // trims leave the first unserved result where it was.
+        let kept =
+            u64::try_from(window_len.saturating_sub(drops.in_slot(RESULTS_SLOT))).unwrap_or(0);
         ctx.cursor.sign(&CursorPayload {
             generation: generation_for_page.clone(),
             tool: NAME.to_owned(),
@@ -793,7 +819,7 @@ fn answer(ctx: &ToolContext, args: &SearchArgs) -> Result<SearchEnvelope, AppErr
             position: start + kept,
         })
     };
-    let emitted = match emit(envelope, budget, mint) {
+    let emitted = match emit_paged(envelope, budget, mint) {
         Ok(emitted) => emitted,
         // `budget_too_large` is a client error (TOOLS-SPEC.md §9), and a handler returns envelopes.
         Err(error) => return Ok(fail(error, spec)),

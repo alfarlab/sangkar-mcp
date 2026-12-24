@@ -7,6 +7,6 @@
     "--budget",
     "500"
   ],
-  "stdout": "{\"status\":\"not_found\",\"summary\":\"alpha: no symbol matched, 0 near misses\",\"read_status\":{\"generation\":\"g-691788\",\"indexed_at\":\"2026-11-24T04:44:44.487Z\",\"stale\":false},\"coverage\":{\"complete\":false,\"indexed\":0,\"skipped\":0,\"failed\":0,\"unresolved_edges\":0,\"not_indexed\":[]},\"totals\":{\"total_relation\":\"gte\",\"near_misses_total\":0},\"truncated\":false,\"truncation_reason\":null,\"next\":null,\"payload\":{\"near_misses\":[]}}\n",
+  "stdout": "{\"status\":\"not_found\",\"summary\":\"alpha: no symbol matched, 0 near misses\",\"read_status\":{\"generation\":\"g-691788\",\"indexed_at\":\"2026-11-24T04:44:44.487Z\",\"stale\":false},\"coverage\":{\"complete\":false,\"indexed\":0,\"skipped\":0,\"failed\":0,\"unresolved_edges\":0},\"totals\":{\"total_relation\":\"gte\",\"near_misses_total\":0},\"truncated\":false,\"payload\":{\"near_misses\":[]}}\n",
   "exit_code": 0
 }

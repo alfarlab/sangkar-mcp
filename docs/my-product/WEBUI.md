@@ -211,8 +211,8 @@ the row (`calls` outranks `imports`). `total` counts the whole closure with the 
 `relation` is `"eq"` only when both adjacency reads were complete, `max_hop` is the largest hop the
 page shows (`0` for an empty page) and `kinds` is `["calls","imports"]`. `tests` lists the tests among
 those reached rows, under the same `depth` and `limit`. `entry_points` is always `[]`, and
-`absence.entry_points` carries the reason: `no published entry-point rows: is_entry is unpopulated
-and no endpoint pass runs`. A node id that is not decimal digits is `400 invalid_argument`; an id
+`absence.entry_points` carries the reason: `no decorated entry handler was found: entry points are
+detected for Python route/task/command decorators only`. A node id that is not decimal digits is `400 invalid_argument`; an id
 the published graph does not hold is `404 not_found`; a store with no published generation is
 `409 not_indexed`.
 

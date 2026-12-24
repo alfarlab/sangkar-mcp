@@ -49,6 +49,8 @@ use sangkar_store::read::reader::{
 };
 use serde_json::Value;
 
+use sangkar_tools::status::handler::handle as handle_status;
+use sangkar_tools::status::manifest::StatusArgs;
 use sangkar_tools::summary::handler::{args_hash_of, args_hash_with_detail, handle};
 use sangkar_tools::summary::manifest::{
     DEFAULT_BUDGET_TOKENS, DESCRIPTION, DETAIL_HEALTH, EXAMPLE, ExampleValue,
@@ -70,10 +72,10 @@ const PARITY_REPO: &str = "/tmp/sangkar-parity-capture/polyglot/polyglot";
 
 /// The clock each capture ran under. `stale_checked_at` is the one field that differs between the
 /// four goldens of one generation, so each test pins its own.
-const NOW_REPO: &str = "2026-11-24T04:44:41.806Z";
-const NOW_AREA: &str = "2026-11-24T04:44:41.952Z";
-const NOW_CHANGE: &str = "2026-11-24T04:44:42.097Z";
-const NOW_PAGE: &str = "2026-11-24T04:44:42.246Z";
+const NOW_REPO: &str = "2026-12-24T07:51:24.036Z";
+const NOW_AREA: &str = "2026-12-24T07:51:24.002Z";
+const NOW_CHANGE: &str = "2026-12-24T07:51:24.022Z";
+const NOW_PAGE: &str = "2026-12-24T07:51:24.053Z";
 /// The clock the non-golden tests read; any instants work, none of them is compared.
 const NOW_TEST: &str = "2026-11-24T05:00:00.000Z";
 
@@ -219,6 +221,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 struct Polyglot {
     files: Vec<IndexedFileRow>,
     nodes: Vec<NodeRow>,
+    not_indexed: Vec<SkippedPathRow>,
     unresolved: Vec<UnresolvedRef>,
     generation: Option<String>,
     published_at: String,
@@ -316,6 +319,7 @@ impl Polyglot {
         Self {
             files: rows,
             nodes,
+            not_indexed: Vec::new(),
             unresolved,
             generation: Some(GENERATION.to_owned()),
             published_at: INDEXED_AT.to_owned(),
@@ -410,6 +414,12 @@ impl Polyglot {
             });
         }
         reader
+    }
+
+    /// Adds skipped paths to the graph so a budget can trim `coverage.not_indexed`.
+    fn with_not_indexed(mut self, rows: Vec<SkippedPathRow>) -> Self {
+        self.not_indexed = rows;
+        self
     }
 
     /// A database with no published generation: the bootstrap answer's fixture.
@@ -635,20 +645,36 @@ impl GraphReader for Polyglot {
             })
             .cloned()
             .collect();
+        let not_indexed: Vec<SkippedPathRow> = self
+            .not_indexed
+            .iter()
+            .filter(|row| {
+                prefixes
+                    .iter()
+                    .any(|prefix| sangkar_core::paths::is_under_prefix(&row.path, prefix))
+            })
+            .cloned()
+            .collect();
         Ok(PathCoverage {
             indexed: files.len(),
-            skipped: 0,
+            skipped: not_indexed.len(),
             files,
-            not_indexed: Vec::new(),
+            not_indexed,
         })
     }
 
     fn not_indexed_all(&self) -> Result<Vec<SkippedPathRow>, AppError> {
-        Ok(Vec::new())
+        let mut rows = self.not_indexed.clone();
+        rows.sort_by(|left, right| {
+            left.path
+                .cmp(&right.path)
+                .then_with(|| left.reason.cmp(&right.reason))
+        });
+        Ok(rows)
     }
 
     fn not_indexed_count(&self) -> Result<i64, AppError> {
-        Ok(0)
+        Ok(i64::try_from(self.not_indexed.len()).unwrap_or(i64::MAX))
     }
 
     fn unresolved_for_files(&self, file_ids: &[i64]) -> Result<Vec<UnresolvedRef>, AppError> {
@@ -891,34 +917,34 @@ fn symbol_ids(envelope: &Envelope<Value>) -> Vec<i64> {
         .collect()
 }
 
-/// The envelope as the capture recorded it: without the static `next_tools` and without
-/// `read_status.decisive`, the two fields a composition root sets and a handler may not compare.
+/// The envelope as the capture recorded it, through the shared wire projection: the static
+/// `next_tools` and the composition root's `read_status.decisive` are gone, along with the empty
+/// and null fields no surface serves.
 fn as_captured(envelope: &Envelope<Value>) -> Value {
     let mut value = serde_json::to_value(envelope).expect("the envelope is JSON");
-    value
-        .as_object_mut()
-        .expect("an envelope object")
-        .shift_remove("next_tools");
-    if let Some(status) = value["read_status"].as_object_mut() {
-        status.remove("decisive");
-    }
+    sangkar_core::envelope::wire_value(&mut value, "summary");
+    mask_stale_checked_at(&mut value);
     value
 }
 
-/// The same projection on the captured side, so the comparison is apples to apples: the
-/// `read_status.decisive` the composition root owns, then every declaration the one amendment
-/// table holds for this golden.
+/// The same projection on the captured side, so the comparison is apples to apples: the wire
+/// projection, then every declaration the one amendment table holds for this golden.
 ///
 /// The capture is the authority and this build deliberately adds keys to it. Those additions are
 /// declared in `rust/tests/golden/amendments.json` — the same rows `crates/sangkar-cli/tests/goldens.rs`
 /// applies during the replay — and reading them here is what stops this suite and the replay from
 /// disagreeing about what the oracle says.
 fn golden_as_captured(name: &str, mut captured: Value) -> Value {
-    if let Some(status) = captured["read_status"].as_object_mut() {
-        status.remove("decisive");
-    }
+    sangkar_core::envelope::wire_value(&mut captured, "summary");
     apply(&mut captured, &declared(name)).expect("the declared amendments fit this capture");
+    mask_stale_checked_at(&mut captured);
     captured
+}
+
+/// `stale_checked_at` is the wall clock `check_freshness` read, so it differs on every run; the
+/// comparison keeps the key and its presence while masking the instant.
+fn mask_stale_checked_at(value: &mut Value) {
+    value["read_status"]["stale_checked_at"] = Value::String("<per-run>".to_owned());
 }
 
 /// The amendments the table declares for one polyglot golden, in the table's own order.
@@ -1052,12 +1078,10 @@ fn the_manifest_keeps_the_description_verbatim_and_the_documented_defaults() {
 
 #[test]
 fn args_hash_hashes_the_resolved_identity_and_matches_the_captured_token() {
-    // The digest inside `rust/tests/golden/polyglot/summary.page.json`'s own `next` token, decoded:
-    // `["repo","","",400]`, where the base is the git-less archive's empty base commit.
-    assert_eq!(
-        args_hash_of(Scope::Repo, "", "", 400),
-        "sha256:d9066b1dbe6e24411d0d35e4013882e2d5b2c8e25ed00b66bb4026cfaa64815f"
-    );
+    // `["repo","","",400]`, the canonical text decoded from the captured page token, where the
+    // base is the git-less archive's empty base commit. phase_0 cuts every tool's args digest to the
+    // first 16 hex characters of that canonical SHA-256, dropping the old `sha256:`+64-hex shape.
+    assert_eq!(args_hash_of(Scope::Repo, "", "", 400), "d9066b1dbe6e2441");
 
     // An omitted budget and the declared default are the same call, which is what lets a cursor
     // resume a page the caller asked for by default.
@@ -1541,8 +1565,8 @@ fn the_page_golden_mints_the_same_next_token_byte_for_byte() {
 
     // The parity-critical half: the token pins the generation, the repo the cursor is bound to, the
     // argument digest and the page position. `position` is `min(paged_length, max(start,
-    // paged_length - dropped))` = `min(0, max(0, 0 - dropped))` = 0 here, because this scope's paged
-    // list is `not_indexed` and it is empty — the budget cut the entry points and the hotspots instead.
+    // paged_length - dropped_in_slot))` = 0 here, because this scope's paged list `/not_indexed` is
+    // empty — the budget cut the entry points and the hotspots instead.
     assert_eq!(
         envelope.next.as_deref(),
         expected["next"].as_str(),
@@ -1660,6 +1684,87 @@ fn a_truncated_page_resumes_without_repeating_a_ranked_item() {
             2_011
         ],
         "every changed symbol is delivered once"
+    );
+}
+
+#[test]
+fn a_page_with_trimmed_coverage_rows_resumes_at_the_first_unserved_symbol() {
+    let tree = TempTree::new("paging-coverage");
+    let skipped: Vec<SkippedPathRow> = (0..30)
+        .map(|index| SkippedPathRow {
+            id: 500 + index,
+            path: format!("src/skip_{index:02}/file.bin"),
+            reason: "binary".to_owned(),
+            detail: None,
+            language: None,
+        })
+        .collect();
+    let ctx = context(
+        Polyglot::paging(tree.path()).with_not_indexed(skipped),
+        tree.path(),
+        NOW_TEST_CLOCK,
+        cursor(),
+    );
+    let budget = 600_u64;
+    let expected = symbol_ids(&handle(
+        &ctx,
+        &SummaryArgs {
+            budget: Some(5_000),
+            ..SummaryArgs::default()
+        },
+    ));
+    assert_eq!(
+        expected.len(),
+        13,
+        "the fixture ranks all 13 changed symbols"
+    );
+
+    let first = handle(
+        &ctx,
+        &SummaryArgs {
+            budget: Some(budget),
+            ..SummaryArgs::default()
+        },
+    );
+    assert_eq!(first.status, Status::Ok, "{:?}", first.error);
+    assert!(first.truncated, "the fixture is larger than the budget");
+    assert!(
+        first.coverage.not_indexed.is_empty(),
+        "the budget trimmed every coverage row before touching the answer"
+    );
+    let first_ids = symbol_ids(&first);
+    assert!(
+        !first_ids.is_empty() && first_ids.len() < 13,
+        "the paged list is cut to a prefix: {first_ids:?}"
+    );
+    assert_eq!(
+        first_ids,
+        expected[..first_ids.len()],
+        "the first page is a prefix of the ranking"
+    );
+    let token = first.next.clone().expect("a truncated page mints a token");
+
+    // The same budget, so the call identity the cursor pins is unchanged.
+    let second = handle(
+        &ctx,
+        &SummaryArgs {
+            budget: Some(budget),
+            cursor: Some(token),
+            ..SummaryArgs::default()
+        },
+    );
+    assert_eq!(second.status, Status::Ok, "{:?}", second.error);
+    let second_ids = symbol_ids(&second);
+    // The continuation starts at the first symbol the trimmed page did not serve, not at a position
+    // pulled earlier by the 30 coverage rows the same cut removed.
+    assert_eq!(
+        second_ids.first().copied(),
+        Some(expected[first_ids.len()]),
+        "the continuation begins at the first unserved symbol: {first_ids:?} then {second_ids:?}"
+    );
+    assert!(
+        second_ids.iter().all(|id| !first_ids.contains(id)),
+        "no symbol is served twice: {first_ids:?} then {second_ids:?}"
     );
 }
 
@@ -1806,8 +1911,9 @@ fn a_rename_is_one_entry_carrying_from_and_counts_as_one_changed_file() {
         "one move is one changed file: {}",
         envelope.summary
     );
-    // The working tree moved since the publish, so the answer is stale rather than wrong.
-    assert!(envelope.read_status.stale);
+    // Freshness is the domain check's verdict: the old path is missing on disk rather than a
+    // differently-hashed indexed file, and no base commit was recorded to contradict, so it is fresh.
+    assert!(!envelope.read_status.stale);
 }
 
 #[test]
@@ -2014,9 +2120,9 @@ fn the_health_detail_raises_only_the_default_budget() {
 
 #[test]
 fn a_cursor_minted_without_detail_keeps_yesterdays_bytes_and_still_verifies() {
-    // The digest inside `rust/tests/golden/polyglot/summary.page.json`'s own `next` token: a page
-    // minted before `detail` existed has to keep verifying, so the compact hash is that byte string.
-    let captured = "sha256:d9066b1dbe6e24411d0d35e4013882e2d5b2c8e25ed00b66bb4026cfaa64815f";
+    // The compact hash of the captured page token's canonical arguments. phase_0 makes every tool's
+    // args digest the same 16-hex `args_digest` shape, so the old `sha256:`+64-hex prefix is gone.
+    let captured = "d9066b1dbe6e2441";
     assert_eq!(
         args_hash_with_detail(Scope::Repo, "", "", 400, None),
         captured
@@ -2132,4 +2238,135 @@ fn a_budget_of_one_is_refused_with_the_floor_under_detail_health() {
         payload_of(&served)["health"]["cycle_nodes"],
         serde_json::json!(2)
     );
+}
+
+#[test]
+fn an_uncommitted_but_indexed_file_is_not_stale() {
+    if !git_is_available() {
+        eprintln!("skipping an_uncommitted_but_indexed_file_is_not_stale: git is not on PATH");
+        return;
+    }
+    let tree = TempTree::new("uncommitted");
+    let root = tree.path();
+    write_file(root, "src/a.ts", "export const v = 1;\n");
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "base"]);
+    // The working tree is dirty against HEAD, and the graph already holds these exact bytes.
+    let reader = Polyglot::of(root, &[("src/a.ts", "typescript")]);
+    let ctx = context(reader, root, NOW_TEST_CLOCK, cursor());
+
+    let envelope = handle(&ctx, &SummaryArgs::default());
+    assert_eq!(envelope.status, Status::Ok, "{:?}", envelope.error);
+    let payload = payload_of(&envelope);
+    assert!(
+        !payload["changed_files"]
+            .as_array()
+            .expect("a changed-file list")
+            .is_empty(),
+        "git sees the uncommitted change: {}",
+        payload["changed_files"]
+    );
+    assert!(!envelope.read_status.stale);
+    assert_eq!(envelope.read_status.stale_reason, None);
+    assert!(
+        envelope
+            .read_status
+            .stale_checked_at
+            .as_deref()
+            .is_some_and(|stamp| stamp.ends_with('Z'))
+    );
+}
+
+#[test]
+fn a_file_edited_after_indexing_is_stale_with_files_changed() {
+    let tree = TempTree::new("edited");
+    let reader = Polyglot::fixture(tree.path());
+    write_file(tree.path(), "src/chain.ts", "// edited after indexing\n");
+    let ctx = context(reader, tree.path(), NOW_TEST_CLOCK, cursor());
+
+    let envelope = handle(&ctx, &SummaryArgs::default());
+    assert_eq!(envelope.status, Status::Ok, "{:?}", envelope.error);
+    assert!(envelope.read_status.stale);
+    assert_eq!(
+        envelope.read_status.stale_reason.as_deref(),
+        Some("1 file changed since index")
+    );
+    assert!(
+        envelope
+            .read_status
+            .stale_checked_at
+            .as_deref()
+            .is_some_and(|stamp| stamp.ends_with('Z'))
+    );
+    assert!(
+        payload_of(&envelope)["changed_files"]
+            .as_array()
+            .expect("a changed-file list")
+            .iter()
+            .any(|row| row["path"] == "src/chain.ts")
+    );
+}
+
+#[test]
+fn the_repo_scope_reports_the_same_skipped_count_as_status() {
+    let tree = TempTree::new("repo-skipped");
+    let skipped = vec![
+        SkippedPathRow {
+            id: 901,
+            path: "docs/guide.md".to_owned(),
+            reason: "grammar_unavailable".to_owned(),
+            detail: None,
+            language: None,
+        },
+        SkippedPathRow {
+            id: 902,
+            path: "vendor/lib.min.js".to_owned(),
+            reason: "size_limit".to_owned(),
+            detail: None,
+            language: None,
+        },
+    ];
+    let mut summary_reader = Polyglot::fixture(tree.path());
+    summary_reader.not_indexed = skipped.clone();
+    let summary_ctx = context(summary_reader, tree.path(), NOW_TEST_CLOCK, cursor());
+    let summary_envelope = handle(
+        &summary_ctx,
+        &SummaryArgs {
+            scope: Some(Scope::Repo),
+            budget: Some(5_000),
+            ..SummaryArgs::default()
+        },
+    );
+    assert_eq!(
+        summary_envelope.status,
+        Status::Ok,
+        "{:?}",
+        summary_envelope.error
+    );
+
+    let mut status_reader = Polyglot::fixture(tree.path());
+    status_reader.not_indexed = skipped;
+    let status_ctx = context(status_reader, tree.path(), NOW_TEST_CLOCK, cursor());
+    let status_envelope = handle_status(
+        &status_ctx,
+        &StatusArgs {
+            budget: Some(5_000),
+            ..StatusArgs::default()
+        },
+    );
+    assert_eq!(
+        status_envelope.status,
+        Status::Ok,
+        "{:?}",
+        status_envelope.error
+    );
+
+    assert_eq!(summary_envelope.coverage.skipped, 2);
+    assert_eq!(
+        summary_envelope.coverage.skipped,
+        status_envelope.coverage.skipped
+    );
+    assert!(!summary_envelope.coverage.complete);
+    assert!(!status_envelope.coverage.complete);
 }

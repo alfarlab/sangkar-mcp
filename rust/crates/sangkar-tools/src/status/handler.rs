@@ -20,10 +20,11 @@
 //!   and the size is the one recorded when the reader opened that file (`ctx.db_size_bytes`). The
 //!   TypeScript's `stat` fallback has no counterpart here: the Rust context carries a `u64`, not an
 //!   optional number, because a context exists only around an open handle.
-//! - `coverage` is two measurements, not one. `coverage.skipped` counts exactly the rows
-//!   `coverage.not_indexed` lists, so the two can never describe two populations; `indexed` and
-//!   `failed` are the repository's, because a tool that reported a scope's file count as "the graph"
-//!   would let a narrow request understate what was indexed. The repository's own skip count
+//! - `coverage` is two measurements, not one. `coverage.skipped` counts the skipped paths behind
+//!   `coverage.not_indexed`, the sum of its rows' `count` fields, so a grouped directory row still
+//!   backs the count; `indexed` and `failed` are the repository's, because a tool that reported a
+//!   scope's file count as "the graph" would let a narrow request understate what was indexed. The
+//!   repository's own skip count
 //!   travels beside it as `totals.not_indexed_total`, which is why the two numbers may differ
 //!   without either lying. [`sangkar_domain::coverage::assemble`] supplies the scoped rows, the
 //!   unresolved census and the tests census; this module re-states the two repo-wide counts it does
@@ -47,9 +48,9 @@
 
 use std::collections::HashSet;
 
-use sangkar_core::budget::{budget_floor_of, emit};
+use sangkar_core::budget::{budget_floor_of, emit_paged};
 use sangkar_core::config::RepoConfigSource;
-use sangkar_core::cursor::CursorPayload;
+use sangkar_core::cursor::{CursorPayload, args_digest};
 use sangkar_core::envelope::{
     BootstrappingSpec, Coverage, Envelope, EnvelopeSpec, ReadStatus, Totals, bootstrapping, fail,
     ok, relation_for,
@@ -68,7 +69,6 @@ use sangkar_store::read::files::LanguageCensus;
 use sangkar_store::read::reader::{GenerationRow, GraphMeta};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::status::manifest::{NAME, STATUS_DEFAULT_TOKENS, STATUS_RETRY_AFTER_MS, StatusArgs};
 
@@ -97,6 +97,10 @@ const REFUSED_SUMMARY: &str = "the requested budget could not be applied";
 
 /// The `GraphMeta` stale reason of an unreadable graph.
 const UNREADABLE_GENERATION: &str = "no published generation is readable";
+
+/// The payload list a status token's position counts: rows cut from `languages` or from
+/// `coverage.not_indexed` are not path entries served or withheld.
+const PAGED_SLOT: &str = "/paths";
 
 /// One language of the census. `language` stays `None` for a skipped path whose grammar the indexer
 /// could not name — the reader keeps that bucket rather than inventing a name for it — and `note` is
@@ -450,12 +454,12 @@ fn answer(ctx: &ToolContext, args: &StatusArgs) -> Result<StatusEnvelope, AppErr
         AppError::internal(format!("the status payload is not serialisable: {error}"))
     })?;
     let envelope: StatusEnvelope = ok(payload, spec.clone());
-    let emitted = match emit(envelope, budget, |position| {
+    let emitted = match emit_paged(envelope, budget, |drops| {
         ctx.cursor.sign(&CursorPayload {
             generation: generation.clone(),
             tool: NAME.to_owned(),
             args_hash: args_hash.clone(),
-            position: u64::try_from(position).unwrap_or(u64::MAX),
+            position: u64::try_from(drops.in_slot(PAGED_SLOT)).unwrap_or(u64::MAX),
         })
     }) {
         Ok(emitted) => emitted,
@@ -484,12 +488,12 @@ fn answer(ctx: &ToolContext, args: &StatusArgs) -> Result<StatusEnvelope, AppErr
     Ok(emitted)
 }
 
-/// The `argsHash` a cursor minted by this tool is pinned to: `sha256:` plus the hex digest of the
-/// compact JSON of `{budget, paths}` (`handler.ts:555-560`).
+/// The `argsHash` a cursor minted by this tool is pinned to: the 16-hex digest
+/// [`args_digest`] produces over the compact JSON of `{budget, paths}`.
 ///
 /// Public because it is wire contract, not an internal detail: the cursor a truncated answer mints
-/// carries this exact string, and `tests/status.rs` pins it against the digests inside the captured
-/// goldens' own tokens — the one place the TypeScript's answer is recorded byte for byte.
+/// carries this exact string, and `tests/status.rs` pins it against the mapped form of the digests
+/// inside the captured goldens' own tokens.
 #[must_use]
 pub fn args_hash_of(requested: &[String], budget: u64) -> String {
     // `JSON.stringify({ budget, paths })`: two keys, in that order, no whitespace. A `Map` with
@@ -505,14 +509,7 @@ pub fn args_hash_of(requested: &[String], budget: u64) -> String {
                 .collect(),
         ),
     );
-    let text = serde_json::Value::Object(canonical).to_string();
-    let mut hex = String::with_capacity(64);
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    for byte in Sha256::digest(text.as_bytes()) {
-        hex.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        hex.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
-    }
-    format!("sha256:{hex}")
+    args_digest(&serde_json::Value::Object(canonical).to_string())
 }
 
 /// The spec a refused call carries: the answer's shape, with a summary that says it was not served.

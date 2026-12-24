@@ -19,7 +19,7 @@ use std::rc::Rc;
 use sangkar_core::budget::budget_floor_of;
 use sangkar_core::config::load_config;
 use sangkar_core::cursor::{Cursor, CursorExpectation};
-use sangkar_core::envelope::{Envelope, Status, TestCensus, TruncationReason};
+use sangkar_core::envelope::{Envelope, Status, TestCensus, TruncationReason, wire_value};
 use sangkar_core::errors::AppError;
 use sangkar_core::log::Level;
 use sangkar_domain::resolve::CANDIDATE_CAP;
@@ -204,54 +204,54 @@ fn unbound(id: i64, line: i64) -> UnresolvedRef {
     }
 }
 
-/// One row per bucket of [`UNRESOLVED_BUCKETS`], all in the traced file: a census and a bucket filter
-/// need a scope where the breakdown and the flat count are different numbers.
+/// One row per bucket of [`UNRESOLVED_BUCKETS`], all inside `alpha`'s span: a census and a bucket
+/// filter need a scope where the breakdown and the flat count are different numbers.
 fn mixed_unbound() -> Vec<UnresolvedRef> {
     vec![
         UnresolvedRef {
             id: 1,
-            line: 11,
+            line: 4,
             raw_target: "fs".to_owned(),
             evidence: Some("import:fs".to_owned()),
-            ..unbound(1, 11)
+            ..unbound(1, 4)
         },
         UnresolvedRef {
             id: 2,
-            line: 12,
+            line: 5,
             raw_target: "lodash".to_owned(),
             evidence: Some("import:lodash".to_owned()),
-            ..unbound(2, 12)
+            ..unbound(2, 5)
         },
         UnresolvedRef {
             id: 3,
-            line: 13,
+            line: 6,
             raw_target: "./util.js".to_owned(),
             evidence: Some("import:./util.js".to_owned()),
-            ..unbound(3, 13)
+            ..unbound(3, 6)
         },
         UnresolvedRef {
             id: 4,
-            line: 14,
+            line: 7,
             raw_target: "obj[0]".to_owned(),
             evidence_kind: Some("dynamic".to_owned()),
             evidence: Some("call:obj[0]".to_owned()),
-            ..unbound(4, 14)
+            ..unbound(4, 7)
         },
         UnresolvedRef {
             id: 5,
-            line: 15,
+            line: 8,
             raw_target: "render".to_owned(),
             evidence_kind: Some("receiver_type_unknown".to_owned()),
             evidence: Some("call:render".to_owned()),
-            ..unbound(5, 15)
+            ..unbound(5, 8)
         },
         UnresolvedRef {
             id: 6,
-            line: 16,
+            line: 9,
             raw_target: "messageOf".to_owned(),
             evidence_kind: Some("ambiguous".to_owned()),
             evidence: Some("call:messageOf".to_owned()),
-            ..unbound(6, 16)
+            ..unbound(6, 9)
         },
     ]
 }
@@ -262,7 +262,8 @@ struct Fixture {
     clean: bool,
     /// An indexed file written by another publish: the answer is about a stale file.
     indexed_generation: Option<String>,
-    /// How many unbound call sites the file scope holds; enough of them out-bid a page.
+    /// How many unbound call sites the file scope holds inside `alpha`'s span; enough of them out-bid
+    /// a page.
     unresolved_rows: Option<usize>,
     /// Verbatim rows, for a fixture whose buckets have to differ from one another.
     unresolved_set: Option<Vec<UnresolvedRef>>,
@@ -455,7 +456,7 @@ impl FakeReader {
             rows
         } else if let Some(count) = fixture.unresolved_rows {
             (0..count)
-                .map(|index| unbound(index as i64 + 1, 7 + index as i64))
+                .map(|index| unbound(index as i64 + 1, 7 + index as i64 % 3))
                 .collect()
         } else {
             vec![unbound(1, 7)]
@@ -897,7 +898,7 @@ fn the_depth_is_clamped_to_the_contract_and_the_hash_keeps_the_callers_number() 
 }
 
 #[test]
-fn an_implicit_default_hashes_like_an_explicit_one_and_like_the_typescript_golden() {
+fn an_implicit_default_hashes_like_an_explicit_one_and_the_digest_is_sixteen_hex() {
     assert_eq!(
         args_hash_of(&TraceArgs::new("alpha")),
         args_hash_of(&TraceArgs {
@@ -914,11 +915,16 @@ fn an_implicit_default_hashes_like_an_explicit_one_and_like_the_typescript_golde
             ..TraceArgs::new("alpha")
         })
     );
+    // phase_0 unified every tool's argsHash on the first 16 hex chars of SHA-256 through
+    // `sangkar_core::cursor::args_digest`; the old `sha256:` + 64-hex shape is retired.
+    let digest = args_hash_of(&TraceArgs::new("alpha"));
+    assert_eq!(digest.len(), 16);
     assert!(
-        args_hash_of(&TraceArgs::new("alpha")).starts_with("sha256:"),
-        "the digest carries the contract's `sha256:` prefix"
+        digest
+            .chars()
+            .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character)),
+        "the digest is lowercase hex with no algorithm prefix"
     );
-    assert_eq!(args_hash_of(&TraceArgs::new("alpha")).len(), 7 + 64);
 
     // The golden call: `sangkar trace --query alpha --depth 2 --budget 500` over `polyglot`. The
     // digest is over the compact JSON of the seven effective arguments in declaration order:
@@ -929,7 +935,7 @@ fn an_implicit_default_hashes_like_an_explicit_one_and_like_the_typescript_golde
             budget: Some(500),
             ..TraceArgs::new("alpha")
         }),
-        "sha256:9faebf6b682b24fe58ce7ed2361cc01c08521a1815d77d1a84f36ea5f02ab914"
+        "9faebf6b682b24fe"
     );
 }
 
@@ -1031,6 +1037,12 @@ fn a_resolved_trace_groups_both_directions_in_the_contracts_order() {
     let plain = payload["in"][0]["items"][0].clone();
     assert!(plain.get("is_test").is_none(), "a false flag costs bytes");
     assert!(plain.get("external").is_none());
+    assert!(
+        every_item(payload)
+            .iter()
+            .all(|item| item.get("file").is_none()),
+        "an item's path is the prefix of its qn, never a repeated column"
+    );
 
     assert_eq!(envelope.totals.get("callers_total"), Some(&Value::from(2)));
     assert_eq!(envelope.totals.get("callees_total"), Some(&Value::from(13)));
@@ -1255,7 +1267,9 @@ fn a_filtered_answer_says_how_many_rows_the_filter_hid() {
         },
     );
     assert!(
-        envelope.summary.contains("6 unresolved call sites"),
+        envelope
+            .summary
+            .contains("1 unresolved call site in src/a.ts (6 in file)"),
         "{}",
         envelope.summary
     );
@@ -1282,13 +1296,96 @@ fn a_filter_that_matches_nothing_still_reports_the_scopes_total() {
     assert_eq!(payload["unresolved_census"]["buckets"]["ambiguous"], 0);
     // An empty list under a filter must never read as "nothing was unresolved".
     assert!(
-        envelope
-            .summary
-            .contains("1 unresolved call site in src/a.ts, 1 filtered out"),
+        envelope.summary.contains(
+            "0 unresolved call sites in src/a.ts (1 in file), 1 filtered out (unresolved: ambiguous)"
+        ),
         "{}",
         envelope.summary
     );
-    assert!(envelope.summary.contains("unresolved: ambiguous"));
+}
+
+#[test]
+fn unresolved_rows_are_scoped_to_the_symbol_span_while_the_census_stays_file_wide() {
+    let mut reader = FakeReader::new(Fixture::new().unresolved_set(vec![
+        unbound(1, 3),
+        unbound(2, 12),
+        unbound(3, 40),
+    ]));
+    let span = NodeRow {
+        id: 90,
+        file_id: 1,
+        start_line: 10,
+        end_line: 14,
+        ..node(90, "src/a.ts::span", "method", "span")
+    };
+    let callee = callee();
+    reader.outbound.insert(
+        span.id,
+        vec![neighbour(
+            edge(900, span.id, callee.id, "calls", "extracted", 12),
+            callee,
+        )],
+    );
+    reader.by_qn.insert(span.qn.clone(), span.clone());
+    reader.by_name.insert("span".to_owned(), vec![span]);
+    let envelope = handle(&context(reader), &TraceArgs::new("span"));
+    let payload = payload_of(&envelope);
+
+    let rows = payload["unresolved"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1, "only the site inside lines 10-14 is listed");
+    assert_eq!(rows[0]["line"], 12);
+    assert_eq!(payload["unresolved_census"]["total"], 3);
+    assert_eq!(envelope.coverage.unresolved_edges, 3);
+    assert_eq!(
+        envelope.totals.get("total_relation"),
+        Some(&Value::from("gte"))
+    );
+    assert!(
+        envelope
+            .summary
+            .contains("1 unresolved call site in src/a.ts (3 in file)"),
+        "{}",
+        envelope.summary
+    );
+    assert!(
+        !every_item(payload).is_empty(),
+        "the item assertion is not vacuous"
+    );
+    assert!(
+        every_item(payload)
+            .iter()
+            .all(|item| item.get("file").is_none()),
+        "item rows carry no file key"
+    );
+}
+
+#[test]
+fn a_file_node_lists_every_unresolved_row_in_the_file() {
+    let mut reader = FakeReader::new(Fixture::new().unresolved_set(vec![
+        unbound(1, 3),
+        unbound(2, 12),
+        unbound(3, 40),
+    ]));
+    let file = NodeRow {
+        id: 91,
+        file_id: 1,
+        kind: "file".to_owned(),
+        name: "a.ts".to_owned(),
+        start_line: 1,
+        end_line: 2,
+        ..node(91, "src/a.ts::a.ts", "file", "a.ts")
+    };
+    reader.by_qn.insert(file.qn.clone(), file);
+    let envelope = handle(&context(reader), &TraceArgs::new("src/a.ts::a.ts"));
+    let payload = payload_of(&envelope);
+    let lines: Vec<i64> = payload["unresolved"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| row["line"].as_i64().expect("a line"))
+        .collect();
+    assert_eq!(lines, vec![3, 12, 40]);
+    assert_eq!(payload["unresolved_census"]["total"], 3);
 }
 
 #[test]
@@ -1971,7 +2068,7 @@ fn polyglot() -> FakeReader {
     let uses_ghost = polyglot_node(20, "src/broken-import.ts::usesGhost", "function", 5);
     let test_alpha = polyglot_node(79, "tests/chain.test.ts::testAlpha", "test", 5);
     let chain_parse = polyglot_node(25, "src/chain.ts::parseInput", "function", 15);
-    let widget = polyglot_node(70, "src/widget.tsx::Widget", "class", 3);
+    let widget = polyglot_node(70, "src/widget.tsx::Widget", "function", 15);
     let chain_file = polyglot_node(21, "src/chain.ts::chain.ts", "file", 1);
     let beta = polyglot_node(23, "src/chain.ts::beta", "function", 7);
     let gamma = polyglot_node(24, "src/chain.ts::gamma", "function", 11);
@@ -2204,7 +2301,7 @@ fn the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte() {
         reader: Rc::new(polyglot()),
         cursor,
         log: Logger::with_sink("trace", |_, _, _| {}),
-        now: || "2026-11-24T04:44:42.668Z".to_owned(),
+        now: || "2026-12-24T07:51:24.088Z".to_owned(),
         config: Rc::new(
             load_config(&[], &|_key: &str| None, Path::new(PARITY_REPO))
                 .expect("resolve the captured archive's config"),
@@ -2237,28 +2334,19 @@ fn the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte() {
         "a page whose edges close no loop is byte-identical to `trace.page.json`"
     );
 
-    // Everything else the capture pins, except the composition root's `next_tools` and
-    // `read_status.decisive`: a handler may not claim the answer is the one that should end a search.
+    // Everything else the capture pins, projected through the one shared wire rule so the
+    // composition root's `next_tools`, `read_status.decisive` and the absent-means-null keys
+    // compare on both sides exactly as every surface serves them.
     let mut served = serde_json::to_value(&envelope).expect("the envelope is JSON");
-    served
-        .as_object_mut()
-        .expect("an envelope object")
-        .shift_remove("next_tools");
-    served["read_status"]
-        .as_object_mut()
-        .expect("a read_status object")
-        .remove("decisive");
+    wire_value(&mut served, NAME);
     let mut wanted = expected.clone();
-    wanted["read_status"]
-        .as_object_mut()
-        .expect("a read_status object")
-        .remove("decisive");
+    wire_value(&mut wanted, NAME);
     assert_eq!(
         served, wanted,
-        "the served envelope is the golden's, minus the root-owned `next_tools` and `read_status.decisive`"
+        "the served envelope is the golden's, through the shared wire projection"
     );
 
-    // The golden token verifies under the same key and call, and resumes after five of sixteen.
+    // The golden token verifies under the same key and call, and resumes after six of sixteen.
     let verified = context.cursor.verify(
         expected["next"].as_str().expect("the golden's next"),
         &CursorExpectation {
@@ -2267,7 +2355,7 @@ fn the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte() {
             args_hash: args_hash_of(&args),
         },
     );
-    assert_eq!(verified.position(), Some(5));
+    assert_eq!(verified.position(), Some(6));
 }
 
 // --------------------------------------------------------------------------------------------------

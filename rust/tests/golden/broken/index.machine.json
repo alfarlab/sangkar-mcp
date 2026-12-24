@@ -5,6 +5,6 @@
     "fast",
     "--no-register"
   ],
-  "stdout": "{\"status\":\"ok\",\"summary\":\"Fast index published: 5 file(s) parsed, 0 failed, 7 edge(s) in 0.1s.\",\"read_status\":{\"generation\":\"g-906879\",\"indexed_at\":\"2026-12-01T07:52:13.891Z\",\"stale\":false,\"stale_checked_at\":\"2026-12-01T07:52:13.891Z\"},\"coverage\":null,\"totals\":{\"total_relation\":\"gte\"},\"truncated\":false,\"truncation_reason\":null,\"next\":null,\"payload\":{\"mode\":\"fast\",\"duration_ms\":92,\"files\":{\"scanned\":5,\"parsed\":5,\"failed\":0},\"outcome\":\"published\"}}\n",
+  "stdout": "{\"status\":\"ok\",\"summary\":\"Fast index published: 5 file(s) parsed, 0 failed, 7 edge(s) in 0.1s.\",\"read_status\":{\"generation\":\"g-2e179d\",\"indexed_at\":\"2026-12-24T07:51:24.633Z\",\"stale\":false,\"stale_checked_at\":\"2026-12-24T07:51:24.633Z\"},\"coverage\":null,\"totals\":{\"total_relation\":\"gte\"},\"truncated\":false,\"payload\":{\"mode\":\"fast\",\"duration_ms\":105,\"files\":{\"scanned\":5,\"parsed\":5,\"failed\":0},\"outcome\":\"published\"}}\n",
   "exit_code": 0
 }

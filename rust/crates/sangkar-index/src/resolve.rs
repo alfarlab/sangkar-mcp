@@ -26,7 +26,7 @@ use std::sync::{Mutex, PoisonError};
 
 use sangkar_core::paths;
 
-use crate::extract::{ExtractResult, ExtractedNode, RawEdge, UnresolvedSite};
+use crate::extract::{ExtractResult, ExtractedNode, RawEdge, TypeFacts, UnresolvedSite};
 
 /// The two tiers a bound edge can have. `extracted_candidate` never survives this pass.
 pub const EDGE_TIERS: [&str; 2] = ["extracted", "inferred"];
@@ -76,6 +76,8 @@ pub struct FileUnit {
     pub nodes: Vec<ExtractedNode>,
     pub raw_edges: Vec<RawEdge>,
     pub unresolved: Vec<UnresolvedSite>,
+    /// Python receiver type facts for this file; empty for every other language.
+    pub type_facts: TypeFacts,
 }
 
 /// Pairs one extractor result with its path, so a caller never assembles a unit by hand.
@@ -86,6 +88,7 @@ pub fn file_unit(rel_path: &str, result: &ExtractResult) -> FileUnit {
         nodes: result.nodes.clone(),
         raw_edges: result.raw_edges.clone(),
         unresolved: result.unresolved.clone(),
+        type_facts: result.type_facts.clone(),
     }
 }
 
@@ -152,6 +155,8 @@ pub struct SymbolIndex {
     imports: HashMap<String, HashMap<String, Vec<ImportBinding>>>,
     /// Class qn → the bases its inheritance clauses named, in source order.
     bases: HashMap<String, Vec<BaseReference>>,
+    /// Rel path → the receiver type facts the extractor recorded for that file.
+    facts: HashMap<String, TypeFacts>,
     /// Extensionless rel path → the units it could name, for module-string resolution.
     stems: HashMap<String, Vec<String>>,
     /// `specifier\0importer` → the units it could name, so two importers never share an entry.
@@ -173,6 +178,7 @@ impl From<&[FileUnit]> for SymbolIndex {
             by_name: HashMap::new(),
             imports: HashMap::new(),
             bases: HashMap::new(),
+            facts: HashMap::new(),
             stems: HashMap::new(),
             candidates: Mutex::new(HashMap::new()),
         };
@@ -192,6 +198,9 @@ impl From<&[FileUnit]> for SymbolIndex {
                 }
             }
             index.by_file.insert(rel_path.clone(), qns);
+            index
+                .facts
+                .insert(rel_path.clone(), unit.type_facts.clone());
 
             let stem = stem_of(&rel_path);
             push(&mut index.stems, stem.clone(), rel_path.clone());
@@ -288,6 +297,12 @@ impl SymbolIndex {
     #[must_use]
     pub fn bases_of(&self, qn: &str) -> &[BaseReference] {
         self.bases.get(qn).map_or(&[], Vec::as_slice)
+    }
+
+    /// The receiver type facts one file's extraction carried, if any.
+    fn type_facts_of(&self, rel_path: &str) -> Option<&TypeFacts> {
+        let key = paths::normalize_rel(rel_path);
+        self.facts.get(&key)
     }
 
     /// Every unit a module string could name, sorted. An empty list is "nothing matched" and two or
@@ -535,15 +550,37 @@ enum CallOutcome {
     Unresolved(&'static str),
 }
 
+/// What a Python receiver type fact named: nothing usable, an ambiguous class name, or one class.
+enum FactOutcome<'a> {
+    None,
+    Ambiguous,
+    Hit(&'a ExtractedNode),
+}
+
 /// The four-step binding order, returning either a target qn or the reason there is none.
 fn bind_call(file: &str, raw: &RawEdge, index: &SymbolIndex) -> CallOutcome {
+    let receiver_fact = raw
+        .receiver
+        .as_deref()
+        .map_or(FactOutcome::None, |receiver| {
+            receiver_fact_class(file, &raw.src, receiver, index)
+        });
+    if matches!(receiver_fact, FactOutcome::Ambiguous) {
+        return CallOutcome::Unresolved(AMBIGUOUS);
+    }
+
     // 1. Exact qn in the same file: the strongest evidence there is, so it is checked first and an
     //    ambiguity here ends the search rather than weakening to a wider guess.
     let same = same_file_hits(file, raw, index);
     if let [only] = same.as_slice() {
+        let tier = if matches!(receiver_fact, FactOutcome::Hit(_)) {
+            INFERRED
+        } else {
+            EXTRACTED
+        };
         return CallOutcome::Edge {
             dst: only.clone(),
-            tier: EXTRACTED,
+            tier,
         };
     }
     if same.len() > 1 {
@@ -622,12 +659,25 @@ fn same_file_hits(file: &str, raw: &RawEdge, index: &SymbolIndex) -> Vec<String>
 }
 
 /// The qn scope a receiver names inside `src`. `self`/`this` mean the enclosing declaration's scope,
-/// which for a method qn (`path::Class.method`) is the class; any other receiver is taken as the
+/// which for a method qn (`path::Class.method`) is the class; a Python type fact resolves the
+/// receiver to its class when that class lives in the same file; any other receiver is taken as the
 /// scope as written, so `Widget.build()` finds `path::Widget.build` and a variable simply misses.
 fn receiver_scope(src: &str, receiver: &str, index: &SymbolIndex) -> Option<String> {
-    if !SELF_RECEIVERS.contains(&receiver) {
-        return Some(receiver.to_owned());
+    if SELF_RECEIVERS.contains(&receiver) {
+        return self_scope(src, index);
     }
+    let file = file_of(src);
+    if let FactOutcome::Hit(class) = receiver_fact_class(file, src, receiver, index) {
+        if file_of(&class.qn) == paths::normalize_rel(file) {
+            return Some(local_scope(&class.qn).to_owned());
+        }
+        return None;
+    }
+    Some(receiver.to_owned())
+}
+
+/// The class scope of the method `src` belongs to, or `None` when `src` is not a method.
+fn self_scope(src: &str, index: &SymbolIndex) -> Option<String> {
     let node = index.node(src)?;
     if node.kind != "method" {
         return None;
@@ -637,6 +687,44 @@ fn receiver_scope(src: &str, receiver: &str, index: &SymbolIndex) -> Option<Stri
         return None;
     }
     Some(scope)
+}
+
+/// The type name a Python receiver carries from this file's facts: `self.attr` through the enclosing
+/// class's attribute facts, a bare name through the enclosing function's parameter facts.
+fn receiver_fact_type(src: &str, receiver: &str, index: &SymbolIndex) -> Option<String> {
+    let file = file_of(src);
+    let facts = index.type_facts_of(file)?;
+    if let Some(attr) = receiver.strip_prefix("self.") {
+        let scope = self_scope(src, index)?;
+        let class_qn = paths::qn(file, "", &scope);
+        return facts.attrs.get(&class_qn)?.get(attr).cloned();
+    }
+    if !is_bare_name(receiver) {
+        return None;
+    }
+    facts.params.get(src)?.get(receiver).cloned()
+}
+
+/// Resolves the type name a receiver fact carries through the class lookup. An ambiguous class name
+/// is kept distinct so a call site cannot fall through to a unique method on another class.
+fn receiver_fact_class<'a>(
+    file: &str,
+    src: &str,
+    receiver: &str,
+    index: &'a SymbolIndex,
+) -> FactOutcome<'a> {
+    let Some(type_name) = receiver_fact_type(src, receiver, index) else {
+        return FactOutcome::None;
+    };
+    match resolve_type_name(file, &type_name, index) {
+        NameOutcome::Hit(qn) => index.node(&qn).map_or(FactOutcome::None, FactOutcome::Hit),
+        NameOutcome::Ambiguous => FactOutcome::Ambiguous,
+        NameOutcome::Missing => FactOutcome::None,
+    }
+}
+
+fn is_bare_name(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
 }
 
 /// Step 2: a name visible through this file's import table, resolved into the importing unit.
@@ -655,13 +743,21 @@ fn import_hits(file: &str, name: &str, index: &SymbolIndex) -> Vec<String> {
     out
 }
 
-/// Step 4: the methods a receiver's class inherits under the target's name. The chain is walked by
-/// name because that is all an inheritance clause records, and it is cycle-safe: a class already seen
-/// is never expanded again.
+/// Step 4: the methods a receiver's class carries under the target's name: its own methods first,
+/// then the inherited chain. The chain is walked by name because that is all an inheritance clause
+/// records, and it is cycle-safe: a class already seen is never expanded again.
 fn inherited_hits(file: &str, raw: &RawEdge, index: &SymbolIndex) -> Vec<String> {
     let Some(start) = receiver_class(file, raw, index) else {
         return Vec::new();
     };
+    let direct: Vec<String> = methods_of(start, index)
+        .into_iter()
+        .filter(|method| method.name == raw.target)
+        .map(|method| method.qn.clone())
+        .collect();
+    if !direct.is_empty() {
+        return direct;
+    }
     let mut out = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     seen.insert(start.qn.clone());
@@ -694,42 +790,22 @@ fn receiver_class<'a>(
     index: &'a SymbolIndex,
 ) -> Option<&'a ExtractedNode> {
     let receiver = raw.receiver.as_deref()?;
-    if !SELF_RECEIVERS.contains(&receiver) {
-        return resolve_class(receiver, file, index);
+    if SELF_RECEIVERS.contains(&receiver) {
+        let scope = self_scope(&raw.src, index)?;
+        return index.node(&paths::qn(file, "", &scope));
     }
-    let node = index.node(&raw.src)?;
-    if node.kind != "method" {
-        return None;
+    if let FactOutcome::Hit(class) = receiver_fact_class(file, &raw.src, receiver, index) {
+        return Some(class);
     }
-    let scope = scope_of(&node.qn);
-    if scope.is_empty() {
-        return None;
-    }
-    index.node(&paths::qn(file, "", &scope))
+    resolve_class(receiver, file, index)
 }
 
-/// A class or namespace by name: the same file first, then a name unique in the whole index.
+/// A class or namespace by name: the same file first, then imports, then a name unique in the index.
 fn resolve_class<'a>(name: &str, file: &str, index: &'a SymbolIndex) -> Option<&'a ExtractedNode> {
-    let local: Vec<&ExtractedNode> = index
-        .nodes_in(file)
-        .into_iter()
-        .filter(|node| node.name == name && is_type(&node.kind))
-        .collect();
-    if let [only] = local.as_slice() {
-        return Some(only);
+    match resolve_type_name(file, name, index) {
+        NameOutcome::Hit(qn) => index.node(&qn),
+        NameOutcome::Ambiguous | NameOutcome::Missing => None,
     }
-    if !local.is_empty() {
-        return None;
-    }
-    let global: Vec<&ExtractedNode> = index
-        .nodes_named(name)
-        .into_iter()
-        .filter(|node| is_type(&node.kind))
-        .collect();
-    if let [only] = global.as_slice() {
-        return Some(only);
-    }
-    None
 }
 
 /// The direct methods of one class: qns one segment below the class's own qn.
@@ -753,7 +829,8 @@ enum NameOutcome {
     Missing,
 }
 
-/// An inheritance base or an `implements` entry: a type name, resolved like any other declaration.
+/// An inheritance base, an `implements` entry or a receiver's type fact: a type name resolved like
+/// any other declaration — same file, then imports, then a name unique in the whole index.
 fn resolve_type_name(file: &str, name: &str, index: &SymbolIndex) -> NameOutcome {
     let local: Vec<&ExtractedNode> = index
         .nodes_in(file)
@@ -764,6 +841,17 @@ fn resolve_type_name(file: &str, name: &str, index: &SymbolIndex) -> NameOutcome
         return NameOutcome::Hit(only.qn.clone());
     }
     if !local.is_empty() {
+        return NameOutcome::Ambiguous;
+    }
+    let imported: Vec<&ExtractedNode> = import_hits(file, name, index)
+        .into_iter()
+        .filter_map(|qn| index.node(&qn))
+        .filter(|node| is_type(&node.kind))
+        .collect();
+    if let [only] = imported.as_slice() {
+        return NameOutcome::Hit(only.qn.clone());
+    }
+    if !imported.is_empty() {
         return NameOutcome::Ambiguous;
     }
     let global: Vec<&ExtractedNode> = index
@@ -847,6 +935,14 @@ fn scope_of(qn: &str) -> String {
 fn file_of(qn: &str) -> &str {
     match qn.split_once("::") {
         Some((path, _)) => path,
+        None => qn,
+    }
+}
+
+/// `path::A.B` → `A.B`, the scope a same-file lookup composes back with `path`.
+fn local_scope(qn: &str) -> &str {
+    match qn.split_once("::") {
+        Some((_, scope)) => scope,
         None => qn,
     }
 }

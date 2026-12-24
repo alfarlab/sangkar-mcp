@@ -61,6 +61,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use sangkar_core::budget::{budget_floor_of, emit};
+use sangkar_core::cursor::args_digest;
 use sangkar_core::envelope::{
     BootstrappingSpec, Coverage, Envelope, EnvelopeSpec, ReadStatus, TotalRelation, Totals,
     ambiguous, bootstrapping, fail, not_found, ok,
@@ -294,10 +295,10 @@ struct MemberRow {
     degree: Option<Degree>,
 }
 
-/// One member of an outline: the address, where it sits, and what it takes.
+/// One member of an outline: its name within the file, where it sits, and what it takes.
 #[derive(Clone, Debug, Serialize)]
 struct OutlineMember {
-    qn: String,
+    name: String,
     kind: String,
     lines: [i64; 2],
     signature: Option<String>,
@@ -708,14 +709,14 @@ fn spec_of(envelope: &Envelope<Value>, summary: String) -> EnvelopeSpec {
     }
 }
 
-/// The digest a continuation would bind to: `sha256:` over the compact JSON of `{target, what}`,
-/// with `what: null` for an inferred call (`handler.ts`'s `argsHashOf`).
+/// The digest a continuation would bind to: [`args_digest`] over the compact JSON of
+/// `{target, what}`, with `what: null` for an inferred call (`handler.ts`'s `argsHashOf`).
 ///
 /// Public because it is wire contract, not an internal detail: `DATABASE.md` §8 pins a token's
 /// `argsHash` to the call it continues, and `RUST-MIGRATION.md` §8 R4 requires one test per tool
 /// that reads its builder. `expand` declares no `cursor`, so nothing signs a token with it today —
 /// see [`sized`] — but the identity is the same one a future continuation would have to match, and
-/// the key order and the `null` are what make it byte-identical to the TypeScript's.
+/// the key order and the `null` are what make the 16-character digest reproducible.
 #[must_use]
 pub fn args_hash_of(target: &str, what: Option<What>) -> String {
     let mut canonical = Map::new();
@@ -727,7 +728,7 @@ pub fn args_hash_of(target: &str, what: Option<What>) -> String {
         }),
     );
     let text = Value::Object(canonical).to_string();
-    format!("sha256:{}", sha256_hex(text.as_bytes()))
+    args_digest(&text)
 }
 
 /// Lowercase hex SHA-256 of a byte slice.
@@ -1358,12 +1359,18 @@ fn outline_rows(reader: &dyn GraphReader, node: &NodeRow) -> Result<Vec<OutlineM
     Ok(rows
         .into_iter()
         .map(|row| OutlineMember {
-            qn: row.qn,
+            name: short_name(&row.qn).to_owned(),
             kind: row.kind,
             lines: [row.start_line, row.end_line],
             signature: row.signature,
         })
         .collect())
+}
+
+/// The `qn` without its file prefix: the outline header already carries the path, and this is the
+/// member name `resolve` accepts when the same path narrows the next call.
+fn short_name(qn: &str) -> &str {
+    qn.split_once("::").map_or(qn, |(_, name)| name)
 }
 
 /// `None` is "the publish did not measure this node", which is not the same answer as degree 0.

@@ -11,8 +11,8 @@ captured. Where possible the values are lifted from the real capture in `TOOL-OU
 shapes and magnitudes are plausible rather than invented from nothing. Two rules for reading them:
 
 - every field shown is required by the envelope unless marked "when truncated" / "when ambiguous";
-- no field is ever omitted silently — absence of a list means the list is empty, not unknown.
-- the JSON in §1.1, §2–§7 and §8 shows the post-cutover shape: no `read_status.decisive`, no top-level `next_tools`, and `index` `coverage` is `null`. Those aliases are historical and are not emitted in `0.8.0-beta.1` (§0.2).
+- no field is ever omitted silently except the wire omissions of §1.1 — an absent `coverage.not_indexed` means an empty list, never unknown;
+- the JSON in §1.1, §2–§7 and §8 shows the post-cutover wire shape: no `read_status.decisive`, no top-level `next_tools`, `index` `coverage` is `null`, and null `truncation_reason`/`next`/`payload` and empty `coverage.not_indexed` are omitted. Those aliases are historical and are not emitted in `0.8.0-beta.1` (§0.2).
 
 ---
 
@@ -73,7 +73,7 @@ For every count above, a measured `0` and an unknown `null` are different answer
 - published: `payload.outcome: "published"`; `payload.files` numbers as measured; `mode`, `duration_ms` and `previous_generation` included as available.
 - nothing to do: `payload.outcome: "nothing_to_do"`; the live generation stays in `read_status`; `payload.files.scanned` is measured, `parsed` and `failed` are `0` because no parse ran.
 - another indexer holds the lock: exit `75`; `error.code: "index_locked"`, `error.retryable: true`, and `error.retry_after_ms` when the worker reported it. Wait that many milliseconds, then retry the same call.
-- other failures: `error.code: "internal"`, `payload: null`, no `error.retryable` key. `error.message` depends on the cause:
+- other failures: `error.code: "internal"`, no `payload` key (absent when null on the wire), no `error.retryable` key. `error.message` depends on the cause:
   - worker exits with a code other than `0`, `2` or `75`: `the index worker failed (exit <code>): <worker's last error line>`; exit is that raw code.
   - worker killed by a signal: `the index worker failed (<signal>): <worker's last error line>`; exit `1`.
   - worker killed by this tool after its deadline: `the index worker did not finish and was killed after <time>: <worker's last error line>`; exit `1`.
@@ -101,20 +101,24 @@ ranking and risk scoring are unchanged.
 | Tool | Default payload | Opt-in trigger | Notes |
 |---|---|---|---|
 | `status` | `project.name`, `project.root`, `project.branch`, `project.remote`, `project.commit`; `graph.nodes`, `graph.edges`; `unresolved.material` (count is `coverage.unresolved_edges`); `paths`; `health` when stale, busy, or `consecutive_failures > 0` | `detail: "diagnostics"` | `project.db_path` is removed from every default payload. Under `diagnostics`: `graph.db_path`, `graph.size_bytes`, `config.source` (`project`\|`global`), path `sha256`, `languages`, language test census, unresolved `buckets`. |
-| `trace` | `resolution`, `node`, `in`, `out`, `unresolved_census` (`total`, `material`, all six `buckets`); `totals` `callers_total`, `callees_total`; `candidates_total`, `candidates_shown` only when `status` is `ambiguous`; `payload.unresolved` rows (material rows by default); `cycle: true` on the one item whose edge closes a loop (§3) | `unresolved` filter lists only that bucket's rows | Canonical `node`, `totals` and `coverage` keys. Each unresolved row carries `bucket`. The filter narrows the listed rows only, never `unresolved_census` or `coverage`. `cycle` is an edge fact, present only when true. |
-| `summary` | `payload.incoming_edges_total` on `scope: "area"` (renamed from `dependents_total`); `risk.score`, `risk.band`, `risk.drivers`; `test_gaps`; `totals.unresolved_material`; `payload.unresolved.buckets` when unresolved findings exist; `payload.health: { cycles, orphans }`, last (§4) | `detail: "health"` widens `payload.health` to the cycle components and orphan candidates and adds `totals.cycles_total` and `totals.orphans_total` | `incoming_edges_total` (area only) is the in-degree sum, not a unique-caller count. A gap value is `null`, never `0`, when the scope is empty. Human label: "incoming edges". `payload.unresolved` carries no `total` or `material`; the count is `coverage.unresolved_edges`. `payload.health` is the graph's, not the scope's, and it is last on all three scopes. |
-| `search` | `mode`, `results[]` with `id`, `qn`, `kind`, `file`, `lines`, `signature` (when the grammar gave one); order as ranked | `detail: "ranking"` (absent = `compact`) | Default omits raw BM25 `score`, `degree`, `instability` and `flags`; `ranking` adds all four per result. Result order and tie-breaks are identical in both. An empty result over the whole graph (no `path`) is not absence: `total_relation` stays `gte` unless the §6 `eq` rule holds. |
-| `impact` | `changed`, `impacted`, `unmatched_files`, `risk.score`, `risk.band`; `payload.unresolved.buckets` when unresolved findings exist; `drivers` when `band` is `medium` or `high` and the list is non-empty | none; `drivers` omitted when `band` is `low` or the list is empty | `totals.unresolved_material` kept; `payload.unresolved` carries no `total` or `material`. `risk.score` is the six terms times the cycle and hub factors of §6; no impacted row gains a key for them. |
-| `expand` | `target`, `what`, `payload`; `window`, `source_drift` for `source` | `why` only when it carries value: a clamp, an inference, an ambiguity or a `not_found` fallback; an explicit successful `what` omits it | `source_drift: true` sets `content: null`; its reason is `read_status.stale_reason`, not `why`. `source_drift` is always present on `source` answers. |
+| `trace` | `resolution`, `node`, `in`, `out`, `unresolved_census` (`total`, `material`, all six `buckets`); `totals` `callers_total`, `callees_total`; `candidates_total`, `candidates_shown` only when `status` is `ambiguous`; `payload.unresolved` rows (material rows by default, scoped to the node's span); `cycle: true` on the one item whose edge closes a loop (§3) | `unresolved` filter lists only that bucket's rows | Canonical `node`, `totals` and `coverage` keys. Each unresolved row carries `bucket`. Item rows are `{id, qn, kind, line, hop}` without `file`. The filter and node span narrow the listed rows only, never `unresolved_census` or `coverage`. `cycle` is an edge fact, present only when true. |
+| `summary` | `payload.incoming_edges_total` on `scope: "area"` (renamed from `dependents_total`); `risk.score`, `risk.band`, `risk.drivers`; `test_gaps`; `totals.unresolved_material`; `payload.unresolved.buckets` when unresolved findings exist; `payload.health: { cycles, orphans }`, last (§4) | `detail: "health"` widens `payload.health` to the cycle components and orphan candidates and adds `totals.cycles_total` and `totals.orphans_total` | `incoming_edges_total` (area only) is the in-degree sum, not a unique-caller count. A gap value is `null`, never `0`, when the scope is empty. Human label: "incoming edges". `payload.unresolved` carries no `total` or `material`; the count is `coverage.unresolved_edges`. `payload.health` is the graph's, not the scope's, and it is last on all three scopes. `read_status` uses the same freshness check as `status`; `scope: "repo"` coverage is repository-wide. |
+| `search` | `mode`, `results[]` with `id`, `qn`, `kind`, `file`, `lines`, `signature` (when the grammar gave one); order as ranked | `detail: "ranking"` (absent = `compact`) | Default omits raw BM25 `score`, `degree`, `instability` and `flags`; `ranking` adds all four per result. Result order and tie-breaks are identical in both. A Python file's `module`/`file` twins collapse to one `file` row (module kind kept). An empty result over the whole graph (no `path`) is not absence: `total_relation` stays `gte` unless the §6 `eq` rule holds. |
+| `impact` | `changed`, `impacted`, `unmatched_files`, `risk.score`, `risk.band`; `payload.unresolved.buckets` when unresolved findings exist; `drivers` when `band` is `medium` or `high` and the list is non-empty | none; `drivers` omitted when `band` is `low` or the list is empty | `totals.unresolved_material` kept; `payload.unresolved` carries no `total` or `material`. `risk.score` is the six terms times the cycle and hub factors of §6; no impacted row gains a key for them. `read_status` uses the same freshness check as `status`. |
+| `expand` | `target`, `what`, `payload`; `window`, `source_drift` for `source` | `why` only when it carries value: a clamp, an inference, an ambiguity or a `not_found` fallback; an explicit successful `what` omits it | `source_drift: true` sets `content: null`; its reason is `read_status.stale_reason`, not `why`. `source_drift` is always present on `source` answers. Outline members carry `name`; `{name, path}` resolves back. |
 
 **Cursor identity (`search`, `trace`, `summary`, `impact`, `expand`; `status` has no cursor).** A cursor binds the generation, the tool
-name and a hash of the original arguments. The hash for a call with the default `detail` (absent) is
-unchanged from the compact contract, so existing cursors keep working. A non-default `detail`
-(`ranking` on `search`, `health` on `summary`) is part of the hash and mints a new cursor identity: a cursor from one detail
-level is refused with `cursor_mismatch` under the other (the args hash differs; `cursor_expired` is only for a
-generation change). The hint is `re-run the original call with the same tool and arguments`, as verified in
-`rust/crates/sangkar-tools/tests/search.rs` and `rust/crates/sangkar-core/tests/cursor_interop.rs`. `status` has no
-cursor, so `diagnostics` needs no cursor rule.
+name and a 16-hex arguments digest: the first 16 lowercase hex characters of SHA-256 over the
+canonical arguments, the same shape for every tool. The body's `repo` field is a 16-hex path digest —
+the first 16 lowercase hex characters of SHA-256 over the repository path (`""` when unbound) — so a
+token minted for one tree is refused under another. A page position counts only the list being paged:
+rows cut from sibling payload lists or from `coverage.not_indexed` do not advance it. A non-default
+`detail` (`ranking` on `search`, `health` on `summary`) is part of the hashed arguments and mints a
+new cursor identity: a cursor from one detail level is refused with `cursor_mismatch` under the other
+(the args digest differs; `cursor_expired` is only for a generation change). The hint is `re-run the
+original call with the same tool and arguments`, as verified in
+`rust/crates/sangkar-tools/tests/search.rs` and `rust/crates/sangkar-core/tests/cursor_interop.rs`.
+`status` has no cursor, so `diagnostics` needs no cursor rule.
 
 **Empty unscoped results.** An empty result over the whole graph is `total_relation: "gte"` with
 `coverage.complete: false` unless every condition in §6 of `DESIGN.md` holds. Absence is claimed only by the
@@ -162,20 +166,23 @@ alongside their replacements.
   },
   "totals": { "callers_total": 2, "not_indexed_total": 12, "total_relation": "gte" },
   "truncated": false,
-  "truncation_reason": null,
-  "next": null,
   "payload": { }
 }
 ```
 
 `status` ∈ `ok | ambiguous | not_found | error | bootstrapping`. `index` is the one exception: its `coverage` is `null` after cutover (§8).
 
+**Wire projection.** On the CLI/MCP wire, `truncation_reason`, `next` and `payload` are absent when
+their typed value is `null`, and `coverage.not_indexed` is absent when it is empty. Only those keys
+are dropped: `coverage: null` on `index` stays, and an `error` envelope keeps `error`. The webui API
+keeps the typed shape, with those keys present as `null`/`[]`.
+
 The block above is the *shape*, written as JSON because that is what a reader can check field by
 field. What is delivered is TOON — the same keys, the same values, the same nesting, spelled in fewer
 tokens (`encode`/`decode` in `@toon-format/toon` round-trip it losslessly) — unless the caller asked
 for JSON with `--json`, or with `sangkar mcp --json` on the protocol surface. Neither rendering
-alters a field name or a value: a TOON `not_indexed[N]{path,reason}:` block is a header plus N pairs,
-not a table rendered for a human.
+alters a field name or a value: a TOON `not_indexed[N]{path,reason}:` block (the header carries
+`count` for grouped rows) is a header plus N rows, not a table rendered for a human.
 
 **`totals`.** Every list a payload carries gets one `<list>_total` key, and a total is
 `number | null`:
@@ -199,20 +206,34 @@ the last word on staleness: `stale: true` with `decisive: true` is unreachable. 
 skipped a handler entirely (`bootstrapping`, `error`) is `decisive: false` by construction, because
 nothing that bypassed the tool can be the answer that ends a search.
 
+**`coverage.not_indexed` grouping.** Rows group by `(directory, reason)`: `directory` is the first
+path segment below the matching scope prefix (the requested `paths` entry, or the repository root
+when unscoped). A key with at least `NOT_INDEXED_GROUP_MIN = 3` rows collapses to one grouped row
+`{ "path": "<dir>/", "reason": "<reason>", "count": <n> }`; a key below the threshold, and a row
+directly in the scope prefix with no further `/`, stays a file row
+`{ "path": "<file>", "reason": "<reason>" }` with `count` omitted because it is 1. A scope path
+naming a file is never grouped. Rows are ordered by path, then reason. `summary`'s
+`payload.not_indexed` is the exception: it stays an ungrouped paged file list, one row per file.
+
 **`coverage.skipped`, `coverage.tests`, `totals.not_indexed_total`.** Two counts and one census,
 each answering a different question:
 
 | key | type | what it is |
 |---|---|---|
-| `coverage.skipped` | integer | the count of `not_indexed` rows in the scope this answer assembled — the rows the list beside it holds, so `coverage.skipped` is `coverage.not_indexed.length` in every answer that assembles coverage from the graph (`status`, `summary`, `impact`, `trace`, `expand`); what the *repository* never read is `totals.not_indexed_total`'s job. `index` makes no coverage claim: its top-level `coverage` is `null` after cutover (§8), and its run counts live in `payload.files` (§0.3) |
+| `coverage.skipped` | integer | `Σ count` over the `not_indexed` rows in the scope this answer assembled — 1 per file row and the group size for a grouped row, so `coverage.skipped` equals the sum of `count` and is not `coverage.not_indexed.length` when grouping is active. `status`, `summary`, `impact`, `trace` and `expand` assemble coverage from the graph; what the *repository* never read is `totals.not_indexed_total`'s job. `index` makes no coverage claim: its top-level `coverage` is `null` after cutover (§8), and its run counts live in `payload.files` (§0.3) |
 | `coverage.tests` | object | `{ nodes, languages: [{ language, nodes }] }` — the test corpus this graph indexed. `nodes: 0` means no test symbols were indexed, a different fact from "nothing covers this change"; `status` and `summary` always carry it, and the other tools do not pay for the query |
 | `totals.not_indexed_total` | integer | the repo-wide count of paths the index never read, read from the graph rather than from this answer's list; `status`, `summary` and `expand` report the same number for one generation, so a narrow scope cannot understate what the repository never read |
 
-`emit()` is the one thing that can leave the list shorter than the count beside it: a tight budget
-trims `coverage.not_indexed` from the low-path end (`DESIGN.md` §7.1), `coverage.skipped` stays
-exact, and the envelope says `truncated: true` with a `next` cursor. An entry for a path the payload
-itself names is pinned to the last pass, so the reason for a path in the answer survives the cut
-unless nothing else can pay for it.
+`emit()` is the one thing that can leave the printed list shorter than the count beside it. Budget is
+measured on the typed envelope (before the wire projection drops null or empty keys), so the wire
+serialisation is never larger than the budget. When over budget, `emit()` trims in this order:
+(1) unpinned `coverage.not_indexed` rows; (2) payload list slots, largest first, each down to one
+row; (3) the remaining payload slots' last rows in ranked order; (4) pinned `coverage.not_indexed`
+rows. An entry for a path the payload itself names is pinned to the last pass, so the reason for a
+path in the answer survives the cut unless nothing else can pay for it. A cut sets `truncated: true`
+and mints a `next` cursor, keeps `coverage.skipped` at its exact `Σ count` over the assembled rows
+(larger than the printed list when rows were trimmed), and downgrades `total_relation` from `eq` to
+`gte`.
 
 ### 1.2 Why every tool carries these six things
 
@@ -351,18 +372,20 @@ By default `payload.unresolved` carries only `material`; `buckets` is added unde
 | `material` | integer | the part of `total` that could still be user-defined code — the only part an absence claim has to answer for |
 | `buckets` | object | `diagnostics` only. The closed six-bucket taxonomy the `trace` filter names (§3), every bucket present in its declared order, zeros included; `sum(buckets)` equals `coverage.unresolved_edges` |
 
+`builtin_stdlib` covers Python stdlib receivers as well as JavaScript/TypeScript built-ins: in a `.py` or `.pyi` file, a call whose receiver root (the text before the first `.`) is in CPython 3.12's `sys.stdlib_module_names` (`re.compile`, `json.loads`, `os.path.join`) is classified `builtin_stdlib`, not `receiver_type_unknown`. The same receiver in a JS/TS file keeps the existing JS/TS classification.
+
 The census is **repository-wide at every scope**: `coverage.unresolved_edges` in this tool is the
 repo-wide count, so a per-path census would make two numbers inside one answer describe two
 populations. `paths` scopes `payload.paths` and `coverage.not_indexed`; it does not scope
 `payload.unresolved`.
 
 `paths` scopes the skip count too, and only by scoping the list beneath it: `coverage.skipped` is
-the number of `not_indexed` rows under the requested paths, so it is always the length of the list
-printed beside it, and `totals.not_indexed_total` carries the graph's own count for the same
-generation. That is what lets one line read "1 skipped of 12 repo-wide" without claiming the other
-eleven were read. `coverage.tests` is not scoped at all — the test corpus is a property of the
-generation, so every answer reports the same census, and `nodes: 0` says the graph indexed no test
-symbols rather than that this scope has none.
+`Σ count` over the `not_indexed` rows under the requested paths (a grouped row contributes its
+`count`), so it counts skipped files rather than printed rows, and `totals.not_indexed_total`
+carries the graph's own count for the same generation. That is what lets one line read "1 skipped
+of 12 repo-wide" without claiming the other eleven were read. `coverage.tests` is not scoped at
+all — the test corpus is a property of the generation, so every answer reports the same census,
+and `nodes: 0` says the graph indexed no test symbols rather than that this scope has none.
 
 An example of the census on its own (`diagnostics` view; default omits `buckets`):
 
@@ -404,8 +427,6 @@ An example of the census on its own (`diagnostics` view; default omits `buckets`
   },
   "totals": { "paths_total": 2, "not_indexed_total": 12, "total_relation": "gte" },
   "truncated": false,
-  "truncation_reason": null,
-  "next": null,
   "payload": {
     "project": { "name": "acme-graph-7f3a", "root": "/work/acme-graph", "branch": "staging", "remote": "origin", "commit": "bbdda4b9" },
     "graph": { "nodes": 13955, "edges": 130044 },
@@ -469,6 +490,13 @@ schema rather than restated, so a bucket added to the taxonomy is filterable in 
 narrows **what is listed only**: `payload.unresolved_census` and `coverage` always describe the
 unfiltered scope, because a filter chooses what to read, not which call sites failed to bind.
 
+**Span-scoped evidence list.** `payload.unresolved` lists only rows whose `line` falls inside the
+resolved node's `[start_line, end_line]` span; a `file` node (or a node with no span) lists every row
+in its file. `coverage.unresolved_edges`, `payload.unresolved_census` and `totals` stay file-wide, so
+the summary sentence counts the listed rows and names the file-wide total when they differ:
+`; 2 unresolved call sites in src/parser.py (23 in file).` Both the span and the `unresolved` filter
+narrow only the listed rows; neither narrows the census, `coverage` or the `total_relation` rule.
+
 Deliberately absent: `include_tests`, `include_overrides`, `edge_types`, `parameter_name`,
 `mode=calls|dataflow|deploy`, `include_evidence`. CBM's `trace_path` has all six and got 11 calls.
 `tests` are a node kind in this design, so they are always included and always labelled; the other five
@@ -479,13 +507,13 @@ are separate products.
 ```json
 {
   "status": "ok",
-  "summary": "resolve_bare_call_targets: 2 callers, 15 callees (4 shown). 1 call site unresolved.",
+  "summary": "resolve_bare_call_targets: 2 callers, 15 callees (4 shown). 1 unresolved call site in src/graph.py (321 in file).",
   "read_status": { "generation": "g-7f3a91", "indexed_at": "2026-11-17T13:50:15Z", "stale": false },
-  "coverage": { "complete": false, "indexed": 530, "skipped": 0, "failed": 3, "unresolved_edges": 321, "not_indexed": [] },
+  "coverage": { "complete": false, "indexed": 530, "skipped": 0, "failed": 3, "unresolved_edges": 321 },
   "totals": { "callers_total": 2, "callees_total": 15, "total_relation": "gte" },
   "truncated": true,
   "truncation_reason": "budget",
-  "next": "cur_8f21ad",
+  "next": "cur_8f21ad9c4e02b1d7",
   "payload": {
     "resolution": {
       "query": "resolve_bare_call_targets",
@@ -503,20 +531,19 @@ are separate products.
     },
     "in": [
       { "edge": "calls", "tier": "extracted", "items": [
-        { "id": 3233, "qn": "src/postprocessing.py::_resolve_bare_endpoints", "kind": "function", "file": "src/postprocessing.py", "line": 90, "hop": 1 },
-        { "id": 6073, "qn": "tests/test_csharp_namespaces.py::_build", "kind": "function", "file": "tests/test_csharp_namespaces.py", "line": 812, "hop": 1, "is_test": true }
+        { "id": 3233, "qn": "src/postprocessing.py::_resolve_bare_endpoints", "kind": "function", "line": 90, "hop": 1 },
+        { "id": 6073, "qn": "tests/test_csharp_namespaces.py::_build", "kind": "function", "line": 812, "hop": 1, "is_test": true }
       ]},
       { "edge": "tested_by", "tier": "extracted", "items": [ { "id": 5997, "qn": "tests/test_cpp_overload_identity.py::test_cross_file_receiver_call_without_type_evidence_stays_unresolved", "kind": "test", "line": 821, "hop": 1 } ] }
     ],
     "out": [
-      { "edge": "calls", "tier": "extracted", "items": [ { "id": 3341, "qn": "src/graph.py::GraphStore._drop_bare_endpoint_context", "hop": 1 } ] },
-      { "edge": "calls", "tier": "inferred", "items": [ { "id": 11002, "qn": "builtins.dict", "external": true, "hop": 1 } ] }
+      { "edge": "calls", "tier": "extracted", "items": [ { "id": 3341, "qn": "src/graph.py::GraphStore._drop_bare_endpoint_context", "kind": "method", "line": 3220, "hop": 1 } ] },
+      { "edge": "calls", "tier": "inferred", "items": [ { "id": 11002, "qn": "builtins.dict", "kind": "class", "line": 0, "external": true, "hop": 1 } ] }
     ],
     "unresolved": [
-      { "file": "src/parser.py", "line": 8123, "name": "resolve_bare_call_targets", "bucket": "receiver_type_unknown", "evidence": "receiver type unknown", "tier": "unresolved" }
+      { "file": "src/graph.py", "line": 3208, "name": "resolve_bare_call_targets", "bucket": "receiver_type_unknown", "evidence": "receiver type unknown", "tier": "unresolved" }
     ],
-    "unresolved_census": { "total": 321, "material": 188, "buckets": { "builtin_stdlib": 74, "external_package": 31, "internal_module": 18, "dynamic_property_call": 40, "receiver_type_unknown": 140, "ambiguous": 18 } },
-    "not_indexed": []
+    "unresolved_census": { "total": 321, "material": 188, "buckets": { "builtin_stdlib": 74, "external_package": 31, "internal_module": 18, "dynamic_property_call": 40, "receiver_type_unknown": 140, "ambiguous": 18 } }
   }
 }
 ```
@@ -535,6 +562,9 @@ are separate products.
   to the group costs one token instead of N.
 - **`hop`** — required for the agent to know whether a 2-hop neighbour is a direct dependency or
   something it should verify. Without it, transitive and direct results look identical.
+- **neighbour rows carry no `file`.** Each item is `{id, qn, kind, line, hop}` plus `external`,
+  `is_test` or `cycle` when true; `qn` already starts with the path before the first `::`, so
+  repeating it would spend bytes on a duplicate.
 - **`external: true`** on `builtins.dict` — worth 12 bytes to stop the agent trying to resolve it.
 - **`cycle: true`** on the one item whose edge closes a loop — the neighbour shares the traced node's
   measured component, because two equal `scc_id`s are a measurement while "no component" is not one.
@@ -543,22 +573,25 @@ are separate products.
   true, so an ordinary acyclic neighbour pays nothing for it; the 13 bytes it does cost are charged to
   the page budget beside the other two flags, so a page's row count accounts for them. It is a claim
   about that edge, never a verdict on the neighbours whose edges stay outside the loop.
-- **`unresolved` as a first-class array, with `evidence`** — this is where this design diverges from
-  CRG (which writes the edge and downgrades a tier) and from CBM (which deletes it and keeps a candidate
-  table). Naming the *reason* the binding failed lets the agent decide whether to read the file.
+- **`unresolved` as a first-class array, with `evidence`, scoped to the node's span** — this is where
+  this design diverges from CRG (which writes the edge and downgrades a tier) and from CBM (which
+  deletes it and keeps a candidate table). Naming the *reason* the binding failed lets the agent decide
+  whether to read the file; keeping only rows inside the symbol's span keeps the list about the symbol,
+  while the census beside it stays file-wide.
 - **`totals` with `gte`** because one call site is unresolved: 2 callers *as far as binding goes*.
   Reporting `eq: 2` here would be a lie the agent would repeat to the user.
-- **`unresolved_census` beside the evidence list** — `total` is copied from the scope's own
-  `coverage.unresolved_edges` over the same rows, and `buckets` always lists all six keys, zeros included, so the count and its breakdown cannot disagree.
+- **`unresolved_census` beside the evidence list** — `total` is copied from the file-wide
+  `coverage.unresolved_edges`, and `buckets` always lists all six keys, zeros included, so the count and
+  its breakdown cannot disagree; the listed rows may be a span-scoped subset of that file-wide count.
   `material` is the narrower population that could still be user-defined code, which is the part an
   absence claim actually has to answer for.
 - **`bucket` on every unresolved row** — `evidence` is the store's prose and may be reworded; the
   bucket is the closed value the filter accepts, so the agent can widen or narrow the list on the
   next call without parsing a sentence.
-- **The `unresolved` filter never narrows the census.** A filtered answer's summary says so:
-  `; 12 unresolved call sites in src/parser.py, 3 filtered out (unresolved: receiver_type_unknown).`
-  An evidence list of three under a scope total of twelve is otherwise exactly the kind of partial
-  number this protocol exists to prevent.
+- **The span and `unresolved` filter never narrow the census.** A filtered answer's summary says so:
+  `; 3 unresolved call sites in src/parser.py (23 in file), 9 filtered out (unresolved: receiver_type_unknown).`
+  An evidence list of three under a file-wide total of twenty-three is otherwise exactly the kind of
+  partial number this protocol exists to prevent.
 
 ### Example output — `status: "ambiguous"`
 
@@ -567,11 +600,10 @@ are separate products.
   "status": "ambiguous",
   "summary": "build: 7 candidates matched, none preferred",
   "read_status": { "generation": "g-7f3a91", "indexed_at": "2026-11-17T13:50:15Z", "stale": false },
-  "coverage": { "complete": false, "indexed": 0, "skipped": 0, "failed": 0, "unresolved_edges": 0, "not_indexed": [] },
+  "coverage": { "complete": false, "indexed": 0, "skipped": 0, "failed": 0, "unresolved_edges": 0 },
   "totals": { "total_relation": "gte", "candidates_total": 7, "candidates_shown": 1 },
   "truncated": true,
   "truncation_reason": "budget",
-  "next": null,
   "payload": {
     "candidates": [
       {
@@ -595,7 +627,7 @@ produced.
 
 **How a tie is counted.** `candidates_total` is the size of the tie *before* the five-candidate cap.
 `candidates_shown` counts candidate rows returned after the cap and budget trimming. `trace` reports
-both in `totals` only. A budget cut can leave zero rows, with `truncated: true` and `next: null`.
+both in `totals` only. A budget cut can leave zero rows, with `truncated: true` and no `next`.
 A miss reports `near_misses_total` instead.
 
 **`next_call`** is the call that turns one candidate into an answer: `query` is the candidate's own
@@ -630,17 +662,25 @@ their own `minimal|standard` (plus one `compact`) is why its payloads could not 
 uniformly. `detail` is not that knob: it has one value, it does not multiply the three scopes, and the
 only thing it changes is how wide the one `health` block every scope already carries becomes.
 
+**Freshness and repo coverage.** `summary` on every scope and `impact` take `read_status` from the
+same freshness check as `status`: the generation's working-tree verdict (`stale`, `stale_reason`,
+`stale_checked_at`), not drift from the change set. An uncommitted file whose bytes match the indexed
+row is fresh, and an explicit change set does not invent a staleness claim. When that verdict is
+stale, `total_relation` is `gte` and `coverage.complete` is false; the changed-files summary text
+follows the same verdict. `scope: "repo"` assembles coverage repository-wide (no top-level prefix
+list), so `coverage.skipped` equals `status`'s repo-wide count for the same generation; `scope:
+"area"` and `scope: "change"` keep their own scopes.
+
 ### Example output — `scope="change"` (default)
 
 ```json
 {
   "status": "ok",
   "summary": "3 files changed, 5 symbols touched, risk 0.62 (medium). Top impact: GraphStore (41 dependents). 2 untested changes.",
-  "read_status": { "generation": "g-7f3a91", "indexed_at": "2026-11-17T13:50:15Z", "stale": true, "stale_reason": "3 files changed since index" },
+  "read_status": { "generation": "g-7f3a91", "indexed_at": "2026-11-17T13:50:15Z", "stale": true, "stale_reason": "3 files changed since index", "stale_checked_at": "2026-11-17T14:02:00Z" },
   "coverage": { "complete": false, "indexed": 530, "skipped": 1, "failed": 3, "unresolved_edges": 321, "not_indexed": [{ "path": "docs/legacy.xslt", "reason": "grammar_unavailable" }], "tests": { "nodes": 842, "languages": [ { "language": "python", "nodes": 812 }, { "language": "typescript", "nodes": 30 } ] } },
   "totals": { "changed_files_total": 3, "changed_symbols_total": 5, "test_gaps_total": 2, "removed_symbols_total": 0, "impacted_total": 41, "unresolved_material": 188, "not_indexed_total": 12, "total_relation": "gte" },
   "truncated": false,
-  "next": null,
   "payload": {
     "base": "bbdda4b9",
     "changed_files": [
@@ -668,7 +708,7 @@ only thing it changes is how wide the one `health` block every scope already car
 {
   "status": "ok",
   "summary": "530 files, 13,955 nodes, 130,044 edges. Python-dominant. 3 entry points. Largest coupling: GraphStore (41 in, 88 out).",
-  "read_status": { "generation": "g-7f3a91", "indexed_at": "2026-11-17T13:50:15Z", "stale": false },
+  "read_status": { "generation": "g-7f3a91", "indexed_at": "2026-11-17T13:50:15Z", "stale": false, "stale_checked_at": "2026-11-17T14:02:00Z" },
   "coverage": { "complete": false, "indexed": 530, "skipped": 1, "failed": 3, "unresolved_edges": 321, "not_indexed": [{ "path": "docs/legacy.xslt", "reason": "grammar_unavailable" }], "tests": { "nodes": 842, "languages": [ { "language": "python", "nodes": 812 }, { "language": "typescript", "nodes": 30 } ] } },
   "payload": {
     "size": { "files": 530, "nodes": 13955, "edges": 130044 },
@@ -686,6 +726,11 @@ only thing it changes is how wide the one `health` block every scope already car
   }
 }
 ```
+
+`summary`'s `payload.not_indexed` is the one skip list that stays ungrouped: it is a paged file list,
+one row per file `{ path, reason }` with no `count`, and a page position counts only that list.
+`coverage.not_indexed` on the same answer still follows §1.1 grouping, and `scope: "repo"`
+assembles that coverage over the whole repository so its `skipped` matches `status`.
 
 ### `changed_files` rows: `state`, `from` and `symbols`
 
@@ -841,7 +886,7 @@ target it resolves — so one sentence describes all three tools.
   "status": "ok",
   "summary": "Found 2 declarations for 'resolve_bare_call_targets', showing 2 of 2.",
   "read_status": { "generation": "g-7f3a91", "indexed_at": "2026-11-17T13:50:15Z", "stale": false },
-  "coverage": { "complete": false, "indexed": 530, "skipped": 0, "failed": 3, "unresolved_edges": 321, "not_indexed": [] },
+  "coverage": { "complete": false, "indexed": 530, "skipped": 0, "failed": 3, "unresolved_edges": 321 },
   "totals": { "results_total": 2, "total_relation": "gte" },
   "payload": {
     "mode": "bm25",
@@ -852,6 +897,12 @@ target it resolves — so one sentence describes all three tools.
   }
 }
 ```
+
+**One row per Python file.** A Python file indexes as both a `file` node and a `module` node on the
+same path and line span. A result set carrying both emits one row: the `module` hit is dropped and
+the surviving `file` row takes the better (lower) rank and score; `totals.results_total`, cursor
+positions and pages count the collapsed list. The `module` kind is kept — a query whose filtered set
+contains only module rows returns them unchanged, as does a `kind: "file"` filter.
 
 ### `detail: "ranking"`: score, degree, instability, flags
 
@@ -916,18 +967,23 @@ caller as readily as one with forty.
 No `direction`, no `edge_types`, no `fixpoint`, no `seeds`, no `module_limit`. CBM's `detect_changes` has
 nine of these and produced a 190-byte answer on a clean tree; the knobs cost more than the payload.
 
+**Freshness.** `impact`'s `read_status` is the same freshness verdict `status` publishes for the
+generation against the working tree (`check_freshness`), not a claim derived from the change set: an
+explicit `paths` set is not stale by construction, and uncommitted bytes the index already holds are
+fresh. A stale verdict keeps `total_relation: "gte"` and `coverage.complete: false`.
+
 ### Example output
 
 ```json
 {
   "status": "ok",
   "summary": "3 changed files reach 41 nodes in 12 files. 2 entry points affected. 6 of 41 covered by tests.",
-  "read_status": { "generation": "g-7f3a91", "indexed_at": "2026-11-17T13:50:15Z", "stale": true },
-  "coverage": { "complete": false, "indexed": 530, "skipped": 0, "failed": 3, "unresolved_edges": 321, "not_indexed": [] },
+  "read_status": { "generation": "g-7f3a91", "indexed_at": "2026-11-17T13:50:15Z", "stale": true, "stale_checked_at": "2026-11-17T14:02:00Z" },
+  "coverage": { "complete": false, "indexed": 530, "skipped": 0, "failed": 3, "unresolved_edges": 321 },
   "totals": { "impacted_total": 41, "unresolved_material": 188, "total_relation": "gte" },
   "truncated": true,
   "truncation_reason": "budget",
-  "next": "cur_31be07",
+  "next": "cur_31be07d4a9e2c501",
   "payload": {
     "changed": [
       { "path": "src/graph.py", "state": "modified", "symbols": 3, "entry_point": false },
@@ -1102,9 +1158,9 @@ resolved, and the address forms that would have been accepted. A folder prefix i
 A `what: "coverage"` answer scopes its payload to the prefix it was asked about, and not its
 `totals.not_indexed_total`: that key is the repo-wide count read from the graph, the same number
 `status` and `summary` publish for that generation (§1.1). The prefix's own count is
-`coverage.skipped`, which is `coverage.not_indexed.length` and is what the answer's summary sentence
-prints — never `totals.not_indexed_total`. Read a folder's coverage as "what this prefix never read",
-and `status` as "what the repository never read".
+`coverage.skipped`, which is `Σ count` over `coverage.not_indexed` (§1.1) and is what the answer's
+summary sentence prints — never `totals.not_indexed_total`. Read a folder's coverage as "what this
+prefix never read", and `status` as "what the repository never read".
 
 ### Example output
 
@@ -1113,11 +1169,11 @@ and `status` as "what the repository never read".
   "status": "ok",
   "summary": "members of GraphStore, showing 25 of 214.",
   "read_status": { "generation": "g-7f3a91", "indexed_at": "2026-11-17T13:50:15Z", "stale": false },
-  "coverage": { "complete": false, "indexed": 530, "skipped": 0, "failed": 3, "unresolved_edges": 321, "not_indexed": [] },
+  "coverage": { "complete": false, "indexed": 530, "skipped": 0, "failed": 3, "unresolved_edges": 321 },
   "totals": { "members_total": 214, "total_relation": "gte" },
   "truncated": true,
   "truncation_reason": "budget",
-  "next": "cur_9a02cc",
+  "next": "cur_9a02cc7b1e4f3a68",
   "payload": {
     "target": { "id": 1006, "qn": "src/graph.py::GraphStore", "kind": "class", "lines": [1006, 5859] },
     "what": "members",
@@ -1137,18 +1193,16 @@ and `status` as "what the repository never read".
   "status": "ok",
   "summary": "outline of src/graph.py: 26.",
   "read_status": { "generation": "g-7f3a91", "indexed_at": "2026-11-17T13:50:15Z", "stale": false },
-  "coverage": { "complete": false, "indexed": 530, "skipped": 0, "failed": 3, "unresolved_edges": 321, "not_indexed": [] },
+  "coverage": { "complete": false, "indexed": 530, "skipped": 0, "failed": 3, "unresolved_edges": 321 },
   "totals": { "members_total": 26, "total_relation": "gte" },
   "truncated": false,
-  "truncation_reason": null,
-  "next": null,
   "payload": {
     "target": { "id": 1003, "qn": "src/graph.py", "kind": "file", "lines": [1, 5859] },
     "what": "outline",
     "path": "src/graph.py",
     "members": [
-      { "qn": "src/graph.py::parse_args", "kind": "function", "lines": [1, 40], "signature": "def parse_args(argv: list[str]) -> Args" },
-      { "qn": "src/graph.py::GraphStore", "kind": "class", "lines": [1006, 5859], "signature": "class GraphStore" }
+      { "name": "parse_args", "kind": "function", "lines": [1, 40], "signature": "def parse_args(argv: list[str]) -> Args" },
+      { "name": "GraphStore", "kind": "class", "lines": [1006, 5859], "signature": "class GraphStore" }
     ]
   }
 }
@@ -1156,11 +1210,11 @@ and `status` as "what the repository never read".
 
 The outline is the graph-only answer to "what does this container declare": `members` for a
 class-like node, the file's own declarations for a file node, in the store's source order. Each
-member carries `qn`, `kind`, `lines` and `signature` so a caller can choose the next target without
+member carries `name`, `kind`, `lines` and `signature` so a caller can choose the next target without
 opening the file; `signature` is `null` when the grammar gave none, which is not an empty signature.
-The row names the member by `qn` rather than by the bare `name` the `members` payload uses: an
-outline is read to pick an address, and two methods of one class can share a name while differing in
-arity.
+The header keeps `path`, and `name` is the member's qualified name within that file — the `qn` after
+the first `::`, so `Class.method` for a method. Feeding `{name, path}` back to `expand`
+(`target: <name>, path: <file>`) or `trace` (`query: <name>, path: <file>`) resolves that member.
 
 ### Example output — `what: "source"` with `range`
 
@@ -1169,11 +1223,9 @@ arity.
   "status": "ok",
   "summary": "lines 3201-3216 of src/graph.py.",
   "read_status": { "generation": "g-7f3a91", "indexed_at": "2026-11-17T13:50:15Z", "stale": false, "stale_checked_at": "2026-11-17T14:02:00Z" },
-  "coverage": { "complete": false, "indexed": 530, "skipped": 0, "failed": 3, "unresolved_edges": 321, "not_indexed": [] },
+  "coverage": { "complete": false, "indexed": 530, "skipped": 0, "failed": 3, "unresolved_edges": 321 },
   "totals": { "lines_total": 16, "total_relation": "gte" },
   "truncated": false,
-  "truncation_reason": null,
-  "next": null,
   "payload": {
     "target": { "id": 3211, "qn": "src/graph.py::GraphStore.resolve_bare_call_targets", "kind": "method", "lines": [3201, 3216] },
     "what": "source",
@@ -1196,11 +1248,10 @@ current.
   "status": "ambiguous",
   "summary": "\"Widget\" matches 7 nodes, showing 1; pass the qn of the one you meant",
   "read_status": { "generation": "g-7f3a91", "indexed_at": "2026-11-17T13:50:15Z", "stale": false },
-  "coverage": { "complete": false, "indexed": 0, "skipped": 0, "failed": 0, "unresolved_edges": 0, "not_indexed": [] },
+  "coverage": { "complete": false, "indexed": 0, "skipped": 0, "failed": 0, "unresolved_edges": 0 },
   "totals": { "candidates_total": 7, "candidates_shown": 1, "total_relation": "gte" },
   "truncated": true,
   "truncation_reason": "budget",
-  "next": null,
   "payload": {
     "target": "Widget",
     "candidates": [
@@ -1264,8 +1315,6 @@ The summary uses the same counts. Each returned candidate's `next_call` passes i
   "coverage": null,
   "totals": { "total_relation": "gte" },
   "truncated": false,
-  "truncation_reason": null,
-  "next": null,
   "payload": {
     "mode": "full",
     "duration_ms": 41203,
@@ -1286,8 +1335,6 @@ The summary uses the same counts. Each returned candidate's `next_call` passes i
   "coverage": null,
   "totals": { "total_relation": "gte" },
   "truncated": false,
-  "truncation_reason": null,
-  "next": null,
   "payload": {
     "mode": "full",
     "duration_ms": 812,
@@ -1306,16 +1353,14 @@ The summary uses the same counts. Each returned candidate's `next_call` passes i
   "coverage": null,
   "totals": { "total_relation": "gte" },
   "truncated": false,
-  "truncation_reason": null,
-  "next": null,
-  "payload": null,
   "error": { "code": "index_locked", "message": "another indexer (pid 4242) is writing this graph", "hint": "wait for it to finish and retry; the lock file is <lock path>", "retryable": true, "retry_after_ms": 1500 }
 }
 ```
 
 Wire notes for the examples above: `payload` keys are in the order `mode`, `duration_ms`, `previous_generation`,
 `files`, `outcome`. `payload.files.skipped` is absent (not measured). `error` is absent on success and present
-only on failure; `error.retryable` and `error.retry_after_ms` are absent unless set. `error` for failures
+only on failure; `error.retryable` and `error.retry_after_ms` are absent unless set. Null `truncation_reason`,
+`next` and `payload` are absent on the wire (§1.1), so the error example has no `payload` key. `error` for failures
 other than `index_locked` is listed in "`index --json` outcomes" in §0.3. Keys `decisive` and `next_tools` are
 never on the wire after cutover.
 
@@ -1357,7 +1402,7 @@ continuation token — and a budget below it cannot be cut to fit. The server th
 `budget_too_large` and a hint naming the floor in tokens, rather than answering with a payload several
 times the allowance: a response that claims `truncated` while still over budget is worse than a
 refusal, because the caller cannot tell the two cases apart. `trace` is the one exception: a budget
-below a single neighbour returns a terminal page (`truncated: true`, `next: null`) that names the
+below a single neighbour returns a terminal page (`truncated: true`, no `next`) that names the
 budget and points at `depth: 1`, since that is a smaller query rather than a smaller answer.
 
 ## 10. Total parameter surface

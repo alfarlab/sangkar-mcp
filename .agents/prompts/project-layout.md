@@ -48,7 +48,7 @@ rust/crates/sangkar-core/           the kernel: no workspace dependency, so ever
                                                  reparse points the ownership probe reads; the one crate
                                                  allowed to carry `windows-sys`
   rust/crates/sangkar-core/src/runtime.rs        the process facts telemetry records
-  rust/crates/sangkar-core/assets/INSTRUCTIONS.md  the embedded routing guide, pinned at 6971 bytes
+  rust/crates/sangkar-core/assets/INSTRUCTIONS.md  the embedded routing guide, pinned at 7131 bytes
   rust/crates/sangkar-core/build.rs              records RUSTC_VERSION for runtime_version()
 
 rust/crates/sangkar-store/          the only crate that links rusqlite: SQLite, migrations, publish
@@ -95,9 +95,9 @@ rust/crates/sangkar-index/          the writer — runs in a spawned process, ne
   rust/crates/sangkar-index/src/lang/registry.rs the twelve MVP rows and the two lookups built on them
   rust/crates/sangkar-index/src/parse.rs         one parser per language, a bounded pool
   rust/crates/sangkar-index/src/discover.rs      walk + exclusions; every skipped path with its reason
-  rust/crates/sangkar-index/src/extract/         one cursor walk: declare.rs (nodes), sites.rs (call sites)
+  rust/crates/sangkar-index/src/extract/         one cursor walk: declare.rs (nodes), sites.rs (call sites and Python type facts), mod.rs (the type-fact shape)
   rust/crates/sangkar-index/src/resolve.rs       binding: same file → imports → unique name → inherited method
-  rust/crates/sangkar-index/src/persist/         unit.rs (one unit's rows), finalize.rs (the whole-graph derivations),
+  rust/crates/sangkar-index/src/persist/         unit.rs (one unit's rows), finalize.rs (the whole-graph derivations and entry points),
                                                  health.rs (coupling counts, components, the cycle flag)
   rust/crates/sangkar-index/src/worker.rs        the index process: lock, routing, publish, exit codes
   rust/crates/sangkar-index/src/worker/ownership.rs  who owns the graph at a data dir — missing, owned, or a

@@ -12,13 +12,15 @@
 //!
 //! # The wire projection
 //!
-//! Every rendering goes through [`project`], so JSON and TOON carry the same fields in the same
-//! order. The in-process [`Envelope`] is untouched: budgeting and recording read it as typed. On the
-//! wire, `read_status.decisive` and the top-level `next_tools` are withdrawn, and the `index` tool's
-//! `coverage` is written as `null`. The tool is named by the caller from the registry, never inferred
-//! from the payload.
+//! Every rendering goes through [`project`], which serialises the envelope and hands the value to
+//! `sangkar_core::envelope::wire_value`, so JSON, TOON and MCP text carry the same fields in the
+//! same order. The in-process [`Envelope`] is untouched: budgeting and recording read it as typed.
+//! On the wire, null or empty envelope keys are omitted, `read_status.decisive` and the top-level
+//! `next_tools` are withdrawn, and the `index` tool's `coverage` is written as `null`. The tool is
+//! named by the caller from the registry, never inferred from the payload.
 
-use sangkar_core::envelope::{Envelope, Status};
+pub use sangkar_core::envelope::INDEX_TOOL;
+use sangkar_core::envelope::{Envelope, Status, wire_value};
 use sangkar_core::errors::AppError;
 use serde::Serialize;
 use serde_json::Value;
@@ -30,27 +32,15 @@ pub const EXIT_FAILURE: i32 = 1;
 /// returned by the argument layer, never derived from a status.
 pub const EXIT_USAGE: i32 = 2;
 
-/// The one tool whose wire envelope carries `coverage: null`: its answer makes no coverage claim.
-pub const INDEX_TOOL: &str = "index";
-
 /// The envelope as the wire carries it, with its keys in the envelope's own order.
 ///
-/// `shift_remove` keeps the order of the keys that stay: under `preserve_order` a plain `remove` is a
-/// swap, which would move the last key into the removed key's place.
+/// The wire rules live in one place, `sangkar_core::envelope::wire_value`; this only serialises
+/// the typed envelope so the CLI and MCP surfaces cannot disagree about what is omitted.
 fn project<T: Serialize>(envelope: &Envelope<T>, tool: &str) -> Result<Value, AppError> {
     let mut wire = serde_json::to_value(envelope).map_err(|error| {
         AppError::internal(format!("the envelope could not be rendered: {error}"))
     })?;
-    if let Value::Object(fields) = &mut wire {
-        fields.shift_remove("next_tools");
-        if let Some(Value::Object(read_status)) = fields.get_mut("read_status") {
-            read_status.shift_remove("decisive");
-        }
-        if tool == INDEX_TOOL {
-            // Replaces in place, so `coverage` keeps its position between `read_status` and `totals`.
-            fields.insert("coverage".to_owned(), Value::Null);
-        }
-    }
+    wire_value(&mut wire, tool);
     Ok(wire)
 }
 

@@ -3,12 +3,16 @@
 //! No cursor table, no server memory: the token *is* the state, so a page boundary survives a
 //! restart and a stale token is refused instead of silently addressing a different row.
 //!
-//! Layout, byte for byte what the TypeScript mints:
+//! Layout:
 //!
 //! ```text
 //! token      = base64url_nopad(body_ascii) "." base64url_nopad(HMAC_SHA256(key, body_ascii)[0..16])
 //! body_ascii = {"generation":…,"tool":…,"argsHash":…,"position":…,"repo":…}   // this key order
 //! ```
+//!
+//! The unbound facade (`repo: None`) is byte for byte what the TypeScript mints. A bound facade
+//! stores [`repo_digest`] of its path and stamps that digest as `repo`, so its body is Rust-only;
+//! the tag algorithm, key names, key order and encoding stay identical.
 //!
 //! The MAC is over the *encoded* body segment rather than the JSON, which keeps verification a
 //! single pass over the bytes that arrived; and the key order is part of the format because the
@@ -31,7 +35,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use constant_time_eq::constant_time_eq;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Map, Value};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 use crate::errors::{AppError, ErrorCode};
 
@@ -64,9 +68,8 @@ const MAX_SAFE_POSITION: u64 = 9_007_199_254_740_991;
 pub struct CursorPayload {
     pub generation: String,
     pub tool: String,
-    /// The per-tool argument digest. Its *shape* differs per tool (`sha256:<hex>` for
-    /// trace/expand/status/summary, bare hex for search, 32-char truncation for impact) and the
-    /// cursor does not care: it pins whatever the handler computed.
+    /// The per-tool argument digest. Every handler computes it with [`args_digest`], so the shape
+    /// is uniform: 16 lowercase hex characters, with no prefix.
     pub args_hash: String,
     /// Items already delivered; an index into the generation's stable ordering.
     pub position: u64,
@@ -121,8 +124,40 @@ impl CursorResult {
 pub struct Cursor {
     key: Vec<u8>,
     /// `None` is the unbound, single-repository facade that predates the daemon; it stamps `""`,
-    /// which is what the TypeScript's `repoId ?? ""` does.
+    /// which is what the TypeScript's `repoId ?? ""` does. `Some` carries [`repo_digest`] of the
+    /// bound path, never the path itself.
     repo: Option<String>,
+}
+
+/// The first 16 lowercase hex characters of SHA-256 over a canonical argument string.
+///
+/// Handlers hash their canonical argument text through this function so `argsHash` has one shape
+/// across every tool.
+#[must_use]
+pub fn args_digest(canonical: &str) -> String {
+    short_sha256(canonical)
+}
+
+/// The first 16 lowercase hex characters of SHA-256 over a repository path; `""` stays `""` for
+/// the unbound facade.
+#[must_use]
+pub fn repo_digest(path: &str) -> String {
+    if path.is_empty() {
+        String::new()
+    } else {
+        short_sha256(path)
+    }
+}
+
+fn short_sha256(text: &str) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha256::digest(text.as_bytes());
+    let mut out = String::with_capacity(16);
+    for &byte in &digest[..8] {
+        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    out
 }
 
 impl Cursor {
@@ -142,7 +177,10 @@ impl Cursor {
             )
             .with_hint("set SANGKAR_CURSOR_KEY to a random value of 32 bytes or more"));
         }
-        Ok(Self { key, repo })
+        Ok(Self {
+            key,
+            repo: repo.map(|path| repo_digest(&path)),
+        })
     }
 
     /// Mints a cursor. Signing is deterministic for a given `(payload, key)` — there is no
@@ -328,6 +366,59 @@ mod tests {
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         );
         assert_eq!(tag.len(), 22);
+    }
+
+    #[test]
+    fn args_digest_is_sixteen_lowercase_hex_of_sha256() {
+        assert_eq!(args_digest("hello"), "2cf24dba5fb0a30e");
+        assert_eq!(args_digest("hello").len(), 16);
+        assert!(
+            args_digest("hello")
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        );
+        assert_ne!(args_digest("hello"), args_digest("hello!"));
+        assert_eq!(repo_digest(""), "");
+        assert_eq!(
+            repo_digest("/srv/repos/sangkar-fixture"),
+            "84420df5da4f3b25"
+        );
+    }
+
+    #[test]
+    fn a_bound_token_is_tied_to_its_repo() {
+        let repo_a = "/srv/repos/alpha";
+        let repo_b = "/srv/repos/beta";
+        let a = Cursor::new(KEY, Some(repo_a.to_owned())).expect("32 bytes is enough");
+        let b = Cursor::new(KEY, Some(repo_b.to_owned())).expect("32 bytes is enough");
+        let same_path = Cursor::new(KEY, Some(repo_a.to_owned())).expect("32 bytes is enough");
+        let expectation = CursorExpectation {
+            generation: "g-7f3a91".to_owned(),
+            tool: "trace".to_owned(),
+            args_hash: args_digest("canonical-args"),
+        };
+        let minted = CursorPayload {
+            generation: expectation.generation.clone(),
+            tool: expectation.tool.clone(),
+            args_hash: expectation.args_hash.clone(),
+            position: 37,
+        };
+        let token = a.sign(&minted);
+
+        assert_eq!(
+            same_path.verify(&token, &expectation),
+            CursorResult::Accepted { position: 37 }
+        );
+        let refusal = b
+            .verify(&token, &expectation)
+            .refusal()
+            .expect("another repo must refuse");
+        assert_eq!(refusal.code, ErrorCode::CURSOR_MISMATCH);
+        assert_eq!(refusal.hint, HINT_MISMATCH);
+
+        // A realistic bound token is 170 chars; the contract's 16-char digests cannot get under
+        // 140 because the fixed JSON keys and base64url body already cost more than that.
+        assert_eq!(token.len(), 170);
     }
 
     #[test]

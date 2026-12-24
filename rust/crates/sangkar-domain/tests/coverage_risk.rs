@@ -451,6 +451,144 @@ fn not_indexed_is_trimmed_to_the_scope_prefixes() {
 }
 
 #[test]
+fn noisy_directory_rows_collapse_into_one_counted_group_repo_wide() {
+    let rows: Vec<SkippedPathRow> = (0..35)
+        .map(|index| {
+            let path = if index % 2 == 0 {
+                format!(".ppm/a/row_{index:02}.json")
+            } else {
+                format!(".ppm/b/row_{index:02}.json")
+            };
+            skipped_row(&path, "ignored")
+        })
+        .collect();
+    let source = FakeSource::new(
+        vec![file_row(1, "src/a.ts", GENERATION, "ok")],
+        rows,
+        Vec::new(),
+    );
+    let result = assembly_of(&source, &scope_of(None));
+
+    assert_eq!(
+        result.coverage.not_indexed,
+        vec![NotIndexedEntry::group(".ppm", "ignored", 35)]
+    );
+    assert_eq!(result.coverage.not_indexed[0].path, ".ppm/");
+    assert_eq!(result.coverage.skipped, 35);
+}
+
+#[test]
+fn a_sparse_directory_keeps_one_row_per_file() {
+    let source = FakeSource::new(
+        vec![file_row(1, "src/a.ts", GENERATION, "ok")],
+        vec![
+            skipped_row("src/gen/a.js", "size_limit"),
+            skipped_row("src/gen/b.js", "size_limit"),
+        ],
+        Vec::new(),
+    );
+    let result = assembly_of(&source, &scope_of(Some(&["src"])));
+
+    assert_eq!(
+        result.coverage.not_indexed,
+        vec![
+            NotIndexedEntry::new("src/gen/a.js", "size_limit"),
+            NotIndexedEntry::new("src/gen/b.js", "size_limit"),
+        ]
+    );
+    assert_eq!(result.coverage.skipped, 2);
+}
+
+#[test]
+fn a_scoped_request_groups_below_the_scope_prefix() {
+    let source = FakeSource::new(
+        vec![file_row(1, "src/a.ts", GENERATION, "ok")],
+        vec![
+            skipped_row("src/gen/a.js", "size_limit"),
+            skipped_row("src/gen/b.js", "size_limit"),
+            skipped_row("src/gen/c.js", "size_limit"),
+        ],
+        Vec::new(),
+    );
+    let result = assembly_of(&source, &scope_of(Some(&["src"])));
+
+    assert_eq!(
+        result.coverage.not_indexed,
+        vec![NotIndexedEntry::group("src/gen", "size_limit", 3)]
+    );
+    assert_eq!(result.coverage.not_indexed[0].path, "src/gen/");
+    assert_eq!(result.coverage.skipped, 3);
+}
+
+#[test]
+fn different_skip_reasons_form_separate_groups() {
+    let source = FakeSource::new(
+        vec![file_row(1, "src/a.ts", GENERATION, "ok")],
+        vec![
+            skipped_row("assets/a.png", "binary"),
+            skipped_row("assets/b.png", "binary"),
+            skipped_row("assets/c.png", "binary"),
+            skipped_row("assets/x.min.js", "size_limit"),
+            skipped_row("assets/y.min.js", "size_limit"),
+            skipped_row("assets/z.min.js", "size_limit"),
+        ],
+        Vec::new(),
+    );
+    let result = assembly_of(&source, &scope_of(None));
+
+    assert_eq!(
+        result.coverage.not_indexed,
+        vec![
+            NotIndexedEntry::group("assets", "binary", 3),
+            NotIndexedEntry::group("assets", "size_limit", 3),
+        ]
+    );
+    assert_eq!(result.coverage.skipped, 6);
+}
+
+#[test]
+fn grouping_leaves_the_skipped_count_and_its_sum_unchanged() {
+    let source = FakeSource::new(
+        vec![file_row(1, "src/a.ts", GENERATION, "ok")],
+        vec![
+            skipped_row(".ppm/a/one.json", "ignored"),
+            skipped_row(".ppm/a/two.json", "ignored"),
+            skipped_row(".ppm/b/three.json", "ignored"),
+            skipped_row("src/gen/a.js", "size_limit"),
+            skipped_row("src/gen/b.js", "size_limit"),
+        ],
+        Vec::new(),
+    );
+    let result = assembly_of(&source, &scope_of(None));
+
+    assert_eq!(result.coverage.skipped, 5);
+    let counted: u32 = result
+        .coverage
+        .not_indexed
+        .iter()
+        .map(|row| row.count)
+        .sum();
+    assert_eq!(u64::from(counted), result.coverage.skipped);
+    assert_eq!(result.coverage.not_indexed.len(), 3);
+}
+
+#[test]
+fn a_scope_path_that_names_a_file_is_never_grouped() {
+    let source = FakeSource::new(
+        vec![file_row(1, "src/a.ts", GENERATION, "ok")],
+        vec![skipped_row("src/gen/a.js", "size_limit")],
+        Vec::new(),
+    );
+    let result = assembly_of(&source, &scope_of(Some(&["src/gen/a.js"])));
+
+    assert_eq!(
+        result.coverage.not_indexed,
+        vec![NotIndexedEntry::new("src/gen/a.js", "size_limit")]
+    );
+    assert_eq!(result.coverage.skipped, 1);
+}
+
+#[test]
 fn a_whole_graph_scope_keeps_every_row() {
     let source = FakeSource::new(
         vec![

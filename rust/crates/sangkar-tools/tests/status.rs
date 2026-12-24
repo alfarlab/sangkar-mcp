@@ -1334,10 +1334,16 @@ fn a_scoped_request_counts_its_own_skipped_paths_and_quotes_the_graph_total() {
             sangkar_core::envelope::NotIndexedEntry::new("src/vendor/lib.min.js", "size_limit"),
         ]
     );
-    // The invariant the payload has to keep: a positive skip count always has a list behind it.
+    // The invariant the payload has to keep: a positive skip count is always backed by the sum of
+    // the list's rows, whether a row names one file or a counted directory.
     assert_eq!(
-        envelope.coverage.skipped as usize,
-        envelope.coverage.not_indexed.len()
+        envelope.coverage.skipped,
+        envelope
+            .coverage
+            .not_indexed
+            .iter()
+            .map(|row| u64::from(row.count))
+            .sum::<u64>()
     );
     assert!(!envelope.coverage.complete);
     // Repo-wide, and larger than this scope skipped: the number the scope's list cannot back.
@@ -1547,7 +1553,7 @@ fn tightest_cutting_budget(ctx: &ToolContext, args: &StatusArgs) -> u64 {
 }
 
 #[test]
-fn a_budget_that_cuts_the_no_paths_skip_list_keeps_every_count_exact() {
+fn a_no_paths_skip_list_that_collapses_to_one_row_keeps_every_count_exact() {
     let dirs = Dirs::new("cut-skips");
     let fixture = Fixture {
         files: vec![file_row(1, "src/a.ts", "typescript", "ok", GENERATION)],
@@ -1564,20 +1570,19 @@ fn a_budget_that_cuts_the_no_paths_skip_list_keeps_every_count_exact() {
         ..Fixture::clean()
     };
     let ctx = fake_context(fixture, &dirs);
-    let budget = tightest_cutting_budget(&ctx, &StatusArgs::default());
-    let envelope = handle(
-        &ctx,
-        &StatusArgs {
-            budget: Some(i64::try_from(budget).expect("a small budget")),
-            ..StatusArgs::default()
-        },
-    );
+    let envelope = handle(&ctx, &StatusArgs::default());
 
     assert_eq!(envelope.status, Status::Ok);
-    assert!(envelope.truncated);
-    assert_eq!(envelope.truncation_reason, Some(TruncationReason::Budget));
-    assert!(envelope.coverage.not_indexed.len() < 60);
-    // Truncation cuts the list, never the arithmetic: the counts stay the numbers that were counted.
+    // Grouping folds the 60 `assets/` skips into one counted row, so there is no long list left for
+    // a budget cut to trim and the whole answer fits without truncation.
+    assert!(!envelope.truncated);
+    assert_eq!(
+        envelope.coverage.not_indexed,
+        vec![sangkar_core::envelope::NotIndexedEntry::group(
+            "assets", "binary", 60
+        )]
+    );
+    // The count still describes all 60 paths the grouped row stands for.
     assert_eq!(envelope.coverage.skipped, 60);
     assert_eq!(total_of(&envelope, "not_indexed_total"), 60);
 }
@@ -1615,8 +1620,10 @@ fn the_default_budget_is_serviceable_with_a_repository_stamped_cursor() {
     let envelope = handle(&ctx, &StatusArgs::default());
 
     assert_eq!(envelope.status, Status::Ok);
-    assert!(envelope.truncated);
-    assert!(envelope.next.is_some());
+    // The 120 `assets/` rows collapse into one counted row, so the default budget now serves the
+    // whole answer and mints no continuation token.
+    assert!(!envelope.truncated);
+    assert!(envelope.next.is_none());
     let measured = serde_json::to_value(&envelope)
         .expect("an envelope")
         .to_string()
@@ -1625,8 +1632,12 @@ fn the_default_budget_is_serviceable_with_a_repository_stamped_cursor() {
         measured <= STATUS_DEFAULT_TOKENS * 4,
         "{measured} bytes is over the default budget"
     );
-    // The cut still reports what it left out.
-    assert!(envelope.coverage.not_indexed.len() < 120);
+    assert_eq!(
+        envelope.coverage.not_indexed,
+        vec![sangkar_core::envelope::NotIndexedEntry::group(
+            "assets", "binary", 120
+        )]
+    );
     assert_eq!(envelope.coverage.skipped, 120);
 }
 
@@ -1674,7 +1685,6 @@ fn a_cut_payload_keeps_every_count_and_mints_a_resumable_next() {
     assert_eq!(total_of(&envelope, "paths_total"), 40);
     let payload = payload_of(&envelope);
     let kept_paths = payload["paths"].as_array().expect("an array").len();
-    let kept_languages = payload["languages"].as_array().expect("an array").len();
     assert!(kept_paths < 40);
 
     // The token is signed over this call's canonical arguments, which is what lets `expand` refuse
@@ -1685,13 +1695,109 @@ fn a_cut_payload_keeps_every_count_and_mints_a_resumable_next() {
         args_hash: args_hash_of(&paths, budget),
     };
     let next = envelope.next.clone().expect("a minted token");
-    // `emit` drops from the largest list first: path entries, then the census line once that is the
-    // biggest list left. The position is the count of everything it took out.
-    let dropped = (40 - kept_paths) + usize::from(kept_languages == 0);
+    // phase_0 counts only the paged list's drops: the census line cut by the same budget no longer
+    // advances the token, so the position is exactly the path entries that were withheld.
+    let dropped_paths = 40 - kept_paths;
     assert_eq!(
         test_cursor().verify(&next, &expected),
         CursorResult::Accepted {
-            position: dropped as u64
+            position: dropped_paths as u64
+        }
+    );
+}
+
+#[test]
+fn a_page_with_trimmed_coverage_rows_counts_only_the_path_rows() {
+    let dirs = Dirs::new("cut-paths-coverage");
+    let files: Vec<IndexedFileRow> = (0..10)
+        .map(|index| {
+            file_row(
+                index + 1,
+                &format!("src/file_{index:02}.ts"),
+                "typescript",
+                "ok",
+                GENERATION,
+            )
+        })
+        .collect();
+    // Four skips per unique directory group into one counted coverage row each, so the coverage list
+    // is 10 rows while the payload still lists all 40 individual skipped paths.
+    let not_indexed: Vec<SkippedPathRow> = (0..10)
+        .flat_map(|dir| {
+            (0..4).map(move |file| {
+                skipped_row(
+                    100 + dir * 4 + file,
+                    &format!("src/gen_{dir:02}/file_{file}.bin"),
+                    "binary",
+                    None,
+                )
+            })
+        })
+        .collect();
+    let ctx = fake_context(
+        Fixture {
+            files,
+            not_indexed,
+            symbols: Vec::new(),
+            ..Fixture::clean()
+        },
+        &dirs,
+    );
+    let paths = vec!["src".to_owned()];
+    let base_args = StatusArgs {
+        paths: Some(paths.clone()),
+        detail: None,
+        ..StatusArgs::default()
+    };
+    let whole = serde_json::to_value(handle(&ctx, &base_args))
+        .expect("an envelope")
+        .to_string()
+        .len() as u64;
+    let whole_tokens = whole.div_ceil(4);
+    let mut chosen = None;
+    for budget in (2..whole_tokens).rev() {
+        let envelope = handle(
+            &ctx,
+            &StatusArgs {
+                budget: Some(i64::try_from(budget).expect("a small budget")),
+                ..base_args.clone()
+            },
+        );
+        if envelope.status != Status::Ok || !envelope.truncated {
+            continue;
+        }
+        let Some(payload) = envelope.payload.as_ref() else {
+            continue;
+        };
+        let kept_paths = payload["paths"].as_array().map_or(0, Vec::len);
+        // The budget emptied the unpinned coverage rows and cut the path list to a non-empty prefix.
+        if envelope.coverage.not_indexed.is_empty() && kept_paths > 0 && kept_paths < 50 {
+            chosen = Some((budget, envelope));
+            break;
+        }
+    }
+    let (budget, envelope) = chosen.expect("a budget that trims coverage and paths together");
+
+    assert_eq!(envelope.status, Status::Ok);
+    assert!(envelope.truncated);
+    assert!(envelope.coverage.not_indexed.is_empty());
+    assert_eq!(total_of(&envelope, "paths_total"), 50);
+    let kept_paths = envelope.payload.as_ref().expect("a payload")["paths"]
+        .as_array()
+        .expect("an array")
+        .len();
+    assert!(kept_paths < 50);
+
+    let expected = CursorExpectation {
+        generation: GENERATION.to_owned(),
+        tool: NAME.to_owned(),
+        args_hash: args_hash_of(&paths, budget),
+    };
+    let next = envelope.next.clone().expect("a minted token");
+    assert_eq!(
+        test_cursor().verify(&next, &expected),
+        CursorResult::Accepted {
+            position: (50 - kept_paths) as u64
         }
     );
 }
@@ -1804,23 +1910,14 @@ fn describes_the_tool_verbatim_and_declares_exactly_three_optional_arguments() {
 #[test]
 fn the_argument_digest_is_the_typescripts_own_bytes() {
     // The two goldens captured with `--paths src` carry the token `status` minted, and the token's
-    // body names the digest of `JSON.stringify({budget, paths})`. Those strings are the TypeScript's
-    // own answer, so they pin the canonical form's key order, compactness and digest — not just this
-    // module agreeing with itself.
-    assert_eq!(
-        args_hash_of(&["src".to_owned()], 800),
-        "sha256:ccda1335a4c976016f5aa39580281683ae61b84b4e5e47eedc5695fbe5e5c8ae"
-    );
-    assert_eq!(
-        args_hash_of(&["src".to_owned()], 600),
-        "sha256:b9cd9a5d1155d8f6b5b79817e8619bc0ca31138786579c453f9b42aab87d7aa8"
-    );
+    // body names the digest of `JSON.stringify({budget, paths})`. Those canonical strings are the
+    // TypeScript's own answer, so they pin key order and compactness; phase_0 cuts both hash shapes
+    // to the uniform 16-hex `args_digest`, so the old `sha256:`+64-hex prefixes are gone.
+    assert_eq!(args_hash_of(&["src".to_owned()], 800), "ccda1335a4c97601");
+    assert_eq!(args_hash_of(&["src".to_owned()], 600), "b9cd9a5d1155d8f6");
     // The no-path call, from `status.json`'s arguments (its answer was untruncated, so no token
     // records this digest; the canonical form is the same one the other two prove).
-    assert_eq!(
-        args_hash_of(&[], 800),
-        "sha256:026e1e94dce78a235816a786aafa2dd530bd2782307aad121cb555a2b8375ae0"
-    );
+    assert_eq!(args_hash_of(&[], 800), "026e1e94dce78a23");
     // Two calls that differ in either half are two pages, never one resumed page.
     assert_ne!(
         args_hash_of(&["src".to_owned()], 800),
@@ -2011,17 +2108,24 @@ fn assert_key_order(actual: &Value, expected: &Value, path: &str) {
     }
 }
 
+/// The served envelope as the CLI puts it on the wire, through the shared projection.
+fn served(envelope: &StatusEnvelope) -> Value {
+    let mut value = serde_json::to_value(envelope).expect("an envelope");
+    sangkar_core::envelope::wire_value(&mut value, "status");
+    value
+}
+
 #[test]
 fn the_golden_polyglot_answer_matches_key_for_key_and_value_for_value() {
     let golden = read_golden("status.json");
     assert_eq!(golden["args"], serde_json::json!([]));
     assert_eq!(golden["exit_code"], serde_json::json!(0));
-    let expected: Value =
+    let mut expected: Value =
         serde_json::from_str(golden["stdout"].as_str().expect("stdout text")).expect("an envelope");
 
     let dirs = Dirs::new("golden");
     let envelope = handle(&fake_context(polyglot(), &dirs), &StatusArgs::default());
-    let actual = serde_json::to_value(&envelope).expect("an envelope");
+    let mut actual = served(&envelope);
 
     // The payload's key set and order, at every depth: the parity bar, because serde's struct order
     // is the contract and a `Value` comparison alone cannot see a re-ordered object.
@@ -2077,6 +2181,19 @@ fn the_golden_polyglot_answer_matches_key_for_key_and_value_for_value() {
         mask(&mut expected_payload, path);
     }
     assert_eq!(actual_payload, expected_payload);
+
+    // The whole envelope obeys the same wire projection, with only the per-run fields masked.
+    for path in [
+        &["read_status", "stale_checked_at"][..],
+        &["payload", "project", "root"][..],
+    ] {
+        mask(&mut actual, path);
+        mask(&mut expected, path);
+    }
+    assert_eq!(
+        actual, expected,
+        "the whole envelope is the golden's under the wire projection"
+    );
 }
 
 // -------------------------------------------------------------------------------------------

@@ -106,11 +106,23 @@ impl TotalRelation {
     }
 }
 
-/// One path the index knows it did not cover, with the reason it was skipped.
+/// One path the index knows it did not cover, with the reason it was skipped. A grouped row names a
+/// directory and carries the number of skipped paths folded into it; a file row omits `count` on the
+/// wire because one is the identity every pre-grouping answer already meant.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotIndexedEntry {
     pub path: String,
     pub reason: String,
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub count: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+fn is_one(count: &u32) -> bool {
+    *count == 1
 }
 
 impl NotIndexedEntry {
@@ -119,6 +131,20 @@ impl NotIndexedEntry {
         Self {
             path: path.into(),
             reason: reason.into(),
+            count: 1,
+        }
+    }
+
+    #[must_use]
+    pub fn group(dir: impl Into<String>, reason: impl Into<String>, count: u32) -> Self {
+        let mut path = dir.into();
+        if !path.ends_with('/') {
+            path.push('/');
+        }
+        Self {
+            path,
+            reason: reason.into(),
+            count,
         }
     }
 }
@@ -342,6 +368,38 @@ pub struct Envelope<T> {
     pub payload: Option<T>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorPayload>,
+}
+
+/// The one tool whose wire envelope carries `coverage: null`: its answer makes no coverage claim.
+pub const INDEX_TOOL: &str = "index";
+
+/// Projects a serialized envelope onto the value every surface puts on the wire, in place.
+///
+/// Absent means null or empty on the wire: a key whose value says nothing (a null continuation,
+/// an empty skip list) should not cost an agent reading it. The typed [`Envelope`] keeps its
+/// fields for budgeting and recording; CLI JSON, CLI TOON and MCP text all run this one rule so
+/// they cannot disagree. `shift_remove` preserves the order of the remaining keys.
+pub fn wire_value(value: &mut Value, tool: &str) {
+    let Value::Object(fields) = value else {
+        return;
+    };
+    fields.shift_remove("next_tools");
+    for key in ["truncation_reason", "next", "payload"] {
+        if matches!(fields.get(key), Some(Value::Null)) {
+            fields.shift_remove(key);
+        }
+    }
+    if let Some(Value::Object(read_status)) = fields.get_mut("read_status") {
+        read_status.shift_remove("decisive");
+    }
+    if tool == INDEX_TOOL {
+        // Replaces in place, so `coverage` keeps its position between `read_status` and `totals`.
+        fields.insert("coverage".to_owned(), Value::Null);
+    } else if let Some(Value::Object(coverage)) = fields.get_mut("coverage")
+        && matches!(coverage.get("not_indexed"), Some(Value::Array(items)) if items.is_empty())
+    {
+        coverage.shift_remove("not_indexed");
+    }
 }
 
 /// Everything a constructor needs that is not the payload.

@@ -32,7 +32,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sangkar_cli::mcp::Surface;
 use sangkar_core::config;
-use sangkar_core::envelope::Envelope;
+use sangkar_core::envelope::{Envelope, wire_value};
 use sangkar_core::errors::AppError;
 use sangkar_store::migrate::migrate;
 use sangkar_store::migrations::schema_version;
@@ -324,17 +324,12 @@ fn recorded() -> (Vec<Value>, Map<String, Value>) {
     (sent, tc_only)
 }
 
-/// A recorded TOON envelope with the two aliases the wire withdraws removed: `read_status.decisive`
-/// and the top-level `next_tools`. `shift_remove` keeps every other key where the recording put it,
-/// and the reserialised text is compared byte for byte with what this surface writes.
+/// A recorded TOON envelope normalised through the shared wire projection: the recording was
+/// captured before nulls, empty skip lists and the two aliases were withdrawn. Re-serialising the
+/// projected value makes the comparison byte for byte against what this surface writes.
 fn recorded_without_aliases(text: &str) -> String {
     let mut envelope: Value = serde_toon::from_str(text).expect("a recorded TOON envelope");
-    if let Value::Object(fields) = &mut envelope {
-        fields.shift_remove("next_tools");
-        if let Some(Value::Object(read_status)) = fields.get_mut("read_status") {
-            read_status.shift_remove("decisive");
-        }
-    }
+    wire_value(&mut envelope, "status");
     serde_toon::to_string(&envelope).expect("the envelope reserialises")
 }
 

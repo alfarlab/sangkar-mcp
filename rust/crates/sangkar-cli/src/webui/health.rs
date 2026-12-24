@@ -55,9 +55,8 @@ const CACHE_CAPACITY: usize = 4;
 /// The raw migration that published `ca`, `ce`, `scc_id` and `in_cycle`, which is what the payload
 /// says its numbers were read from.
 const HEALTH_SCHEMA: &str = "0004";
-/// Why `entry_points` is empty. `is_entry` has no writer, so any list would be an invented one.
-const ENTRY_POINTS_ABSENCE: &str =
-    "no published entry-point rows: is_entry is unpopulated and no endpoint pass runs";
+/// Why `entry_points` is empty. No decorated handler matched, so any list would be an invented one.
+const ENTRY_POINTS_ABSENCE: &str = "no decorated entry handler was found: entry points are detected for Python route/task/command decorators only";
 
 /// Store reports an old or unpublished layout as `BOOTSTRAPPING`; the API answers 409 `not_indexed`.
 fn map_error(error: AppError) -> ApiError {

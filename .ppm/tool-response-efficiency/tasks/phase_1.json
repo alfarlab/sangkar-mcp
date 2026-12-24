@@ -24,9 +24,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test trace -- --skip <golden tests>   (exit 0; skipped names recorded)\nnpm --prefix webui test   (exit 0)\nnpm --prefix webui run build   (exit 0)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:54:34Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:48:19Z",
+          "detail": "Span-scoped unresolved list + summary (listed count, file total), item file dropped, RelationshipGraph path from qn (GraphCard + EdgeList). Added span/file-node tests + no-file assertion. trace --skip the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte: 41 passed, 1 filtered; full trace only that golden failed. npm test: 169 passed; npm build: ok; rustfmt --check: ok."
+        }
+      ],
+      "updated_at": "2026-12-24T07:48:46Z"
     },
     {
       "id": "TRE-102",
@@ -48,9 +53,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-domain --test unresolved   (exit 0)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:35:20Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:46:04Z",
+          "detail": "Added PYTHON_STDLIB_MODULES [&str; 300] (CPython 3.12 sys.stdlib_module_names, sorted, binary-searched) and .py/.pyi stdlib receiver branch in bucket_of after allowlists. Added tests: re.compile/os.path.join/json.loads builtin, re.compile .ts unchanged, requests.get .py unchanged, sort/search. cargo test -p sangkar-domain --test unresolved: 12 passed."
+        }
+      ],
+      "updated_at": "2026-12-24T07:46:28Z"
     },
     {
       "id": "TRE-103",
@@ -72,9 +82,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test search -- --skip <golden tests>   (exit 0; skipped names recorded)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:54:34Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:46:45Z",
+          "detail": "Implemented collapse_module_duplicates in search/handler.rs: drops module hit when file shares file+lines, surviving file keeps better rank/score; totals and cursor use collapsed list. Added 3 search.rs tests (collapse+rank/score, kind=module/file unaffected, pagination no gaps/repeats). Verification: cargo test -p sangkar-tools --test search -> 44 passed, exit 0. Skipped golden tests: none."
+        }
+      ],
+      "updated_at": "2026-12-24T07:47:06Z"
     },
     {
       "id": "TRE-104",
@@ -99,9 +114,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test expand -- --skip <golden tests>   (exit 0; skipped names recorded)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-domain --test resolve_neighbors   (exit 0)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:54:34Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:44:48Z",
+          "detail": "Outline rows carry name (qn after first ::); header keeps path; expand test feeds member name+path back. Resolve already answers ok for Class.method+path (existing path_filters test), so resolve.rs/resolve_neighbors.rs untouched. expand: 32 passed, 1 skipped (the_polyglot_outline_golden_is_served_byte_for_byte; golden predates phase_1; members golden passes). resolve_neighbors: 36 passed."
+        }
+      ],
+      "updated_at": "2026-12-24T07:45:06Z"
     },
     {
       "id": "TRE-105",
@@ -126,9 +146,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test summary --test impact --test status   (exit 0)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:54:34Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:49:56Z",
+          "detail": "67 pass,6 skip: the_area_scope_matches_the_captured_answer,the_change_scope_matches_the_captured_answer,the_repo_scope_matches_the_captured_answer,the_page_golden_mints_the_same_next_token_byte_for_byte,the_explicit_change_set_matches_the_captured_answer,the_empty_change_set_matches_the_captured_answer. knock:explicit relation gte->eq; removed/rename stale->false; repo skipped 0->2/complete->false"
+        }
+      ],
+      "updated_at": "2026-12-24T07:50:19Z"
     },
     {
       "id": "TRE-106",
@@ -160,9 +185,18 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nSANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-cli --test goldens   (exit 0, compared=60 matched=60)\nfor t in trace search expand summary impact status; do nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test $t || exit 1; done"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:54:34Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T07:55:17Z",
+          "detail": "FAIL | recaptured 39 goldens (broken 13, empty 11, polyglot 15; 58 vs HEAD), amendments {}. Moves all allowed classes. Goldens replay 60/60. Tool tests: trace 41/42 FAIL the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte; search 44/44; expand 33/33; summary 22/26 FAIL 4 golden comparisons (stale_checked_at); impact 18/20 FAIL 2; status 27/27."
+        },
+        {
+          "time": "2026-12-24T07:57:37Z",
+          "detail": "Resolved: masked per-run stale_checked_at in summary/impact golden normalizers, pinned trace page position 6 and Widget fixture (function line 15). Goldens 60/60 identical; tool tests without skips: trace 42, search 44, expand 33, summary 26, impact 20, status 27 all pass."
+        }
+      ],
+      "updated_at": "2026-12-24T07:57:41Z"
     },
     {
       "id": "TRE-107",
@@ -192,9 +226,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nset -e   # every line below runs separately and must exit 0\nnice -n 10 cargo fmt --manifest-path rust/Cargo.toml --all --check\nnice -n 10 cargo clippy --manifest-path rust/Cargo.toml -j 2 --workspace --all-targets -- -D warnings\nfor c in core store domain tools index telemetry daemon cli boundary; do nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-$c || exit 1; done\nSANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-cli --test goldens\nnpm --prefix webui test"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:54:34Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T08:08:56Z",
+          "detail": "Gate PASS: fmt/clippy 0; tests 0 (core258 store131 domain123 tools217 index212 telem61 daemon70 cli275 bound8=1355p/2i); goldens 6; webui 169. Probe /tmp/tre-gate1: trace Shape.area unresolved=[] census=3 (describe 1), items no file; search shapes 1 file row; outline 9 names -> id59; status/summary stale=false skipped=0 agree (blob+edit copy stale=true skipped=1 both). test-map rows edited."
+        }
+      ],
+      "updated_at": "2026-12-24T08:09:25Z"
     },
     {
       "id": "TRE-108",
@@ -218,10 +257,15 @@
         ],
         "verify": "grep -n 'builtin_stdlib' docs/my-product/TOOLS-SPEC.md   (mentions Python)\ngrep -c '\"file\"' docs/my-product/TOOLS-SPEC.md   (no trace item example carries file; spot-check §3)"
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-24T06:54:34Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-24T08:01:15Z",
+          "detail": "Updated TOOLS-SPEC.md: §0.5, §2 builtin_stdlib Python receivers, §3 span-scoped unresolved + no-file trace items + examples, §4 freshness/repo coverage + stale_checked_at, §5 Python module/file collapse, §6 freshness, §7 outline name/{name,path}. Verify: builtin_stdlib line 375 mentions Python; grep -c \"\\\"file\\\"\" = 9 (trace items removed; node/unresolved/search rows remain). JSON blocks parse."
+        }
+      ],
+      "updated_at": "2026-12-24T08:01:39Z"
     }
   ],
-  "updated_at": "2026-12-24T06:54:34Z"
+  "updated_at": "2026-12-24T08:09:25Z"
 }

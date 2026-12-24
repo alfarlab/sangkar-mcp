@@ -16,7 +16,7 @@
 //! Nothing here is resolved. Every raw edge carries `tier: "extracted_candidate"` and a textual
 //! target; the bind pass either resolves it to a node or records an `unresolved` row.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use regex::Regex;
 use sangkar_core::{log, paths};
@@ -206,12 +206,23 @@ pub struct UnresolvedSite {
     pub evidence: String,
 }
 
+/// Python receiver type facts carried by one file's extraction, keyed by the declaration qn that
+/// owns the name: parameter annotations per function or method, and attribute types per class.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TypeFacts {
+    /// Function or method qn -> parameter name -> type name.
+    pub params: BTreeMap<String, BTreeMap<String, String>>,
+    /// Class qn -> attribute name -> type name.
+    pub attrs: BTreeMap<String, BTreeMap<String, String>>,
+}
+
 /// Everything one file contributes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExtractResult {
     pub nodes: Vec<ExtractedNode>,
     pub raw_edges: Vec<RawEdge>,
     pub unresolved: Vec<UnresolvedSite>,
+    pub type_facts: TypeFacts,
 }
 
 /// The structural roles a scope can have, which decide `method` versus `function` for a nested
@@ -323,6 +334,9 @@ struct Extractor<'src> {
     /// declaration keeps the qn and the later one adds no node, because a line suffix would invent a
     /// symbol no caller can name.
     taken: HashSet<String>,
+    /// Function node id -> enclosing class qn, so an assignment in a method body can name the class
+    /// whose attribute it defines without re-walking the class subtree.
+    method_classes: HashMap<usize, String>,
     result: ExtractResult,
 }
 
@@ -351,6 +365,7 @@ impl<'src> Extractor<'src> {
             source,
             is_test_file,
             taken: HashSet::new(),
+            method_classes: HashMap::new(),
             result: ExtractResult::default(),
         }
     }
@@ -439,7 +454,7 @@ impl<'src> Extractor<'src> {
         };
 
         let visited = declare::visit(self, node, &scoped);
-        sites::visit(self, node, &scoped, visited.declared);
+        sites::visit(self, node, &scoped, &visited.inner, visited.declared);
         visited.inner
     }
 
@@ -468,6 +483,24 @@ impl<'src> Extractor<'src> {
 
     fn push_unresolved(&mut self, site: UnresolvedSite) {
         self.result.unresolved.push(site);
+    }
+
+    fn record_param(&mut self, function_qn: &str, name: &str, type_name: &str) {
+        self.result
+            .type_facts
+            .params
+            .entry(function_qn.to_owned())
+            .or_default()
+            .insert(name.to_owned(), type_name.to_owned());
+    }
+
+    fn record_attr(&mut self, class_qn: &str, name: &str, type_name: &str) {
+        self.result
+            .type_facts
+            .attrs
+            .entry(class_qn.to_owned())
+            .or_default()
+            .insert(name.to_owned(), type_name.to_owned());
     }
 }
 

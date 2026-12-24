@@ -3,6 +3,6 @@
     "--base",
     "HEAD"
   ],
-  "stdout": "{\"status\":\"ok\",\"summary\":\"no changed files against HEAD: nothing to impact\",\"read_status\":{\"generation\":\"g-4b56df\",\"indexed_at\":\"2026-11-24T04:44:41.233Z\",\"stale\":false,\"stale_checked_at\":\"2026-11-24T04:44:43.364Z\"},\"coverage\":{\"complete\":false,\"indexed\":0,\"skipped\":0,\"failed\":0,\"unresolved_edges\":0,\"not_indexed\":[]},\"totals\":{\"impacted_total\":0,\"unresolved_material\":0,\"total_relation\":\"gte\"},\"truncated\":false,\"truncation_reason\":null,\"next\":null,\"payload\":{\"changed\":[],\"impacted\":[],\"unmatched_files\":[],\"risk\":{\"score\":0,\"band\":\"low\"}}}\n",
+  "stdout": "{\"status\":\"ok\",\"summary\":\"no changed files against HEAD: nothing to impact\",\"read_status\":{\"generation\":\"g-4b56df\",\"indexed_at\":\"2026-11-24T04:44:41.233Z\",\"stale\":false,\"stale_checked_at\":\"2026-12-24T07:51:23.591Z\"},\"coverage\":{\"complete\":false,\"indexed\":0,\"skipped\":0,\"failed\":0,\"unresolved_edges\":0},\"totals\":{\"impacted_total\":0,\"unresolved_material\":0,\"total_relation\":\"gte\"},\"truncated\":false,\"payload\":{\"changed\":[],\"impacted\":[],\"unmatched_files\":[],\"risk\":{\"score\":0,\"band\":\"low\"}}}\n",
   "exit_code": 0
 }

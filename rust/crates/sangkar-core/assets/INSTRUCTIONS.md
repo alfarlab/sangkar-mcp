@@ -14,7 +14,9 @@ trust an answer.
 Every answer carries `status`, `summary`, `read_status`, `coverage`, `totals`, `truncated`,
 `truncation_reason`, `next` and `payload`. The envelope `status` is the outcome: `ok`, `ambiguous`
 (candidates listed), `not_found`, or `error` and `bootstrapping`, which carry an `error` object. The
-tool `status` is different: it reports what is indexed.
+tool `status` is different: it reports what is indexed. Keys absent on the wire mean null or empty.
+A `not_indexed` row ending in `/` is a directory with `count` files: ask `status` with `paths: [dir]`
+for the list.
 
 ## 1. Check freshness and coverage with `status`
 

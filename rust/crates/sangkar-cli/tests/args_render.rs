@@ -33,8 +33,8 @@ use sangkar_cli::render::{
     render_toon,
 };
 use sangkar_core::envelope::{
-    BootstrappingSpec, Coverage, Envelope, EnvelopeSpec, ReadStatus, TruncationReason, ambiguous,
-    bootstrapping, fail, not_found, ok,
+    BootstrappingSpec, Coverage, Envelope, EnvelopeSpec, NotIndexedEntry, ReadStatus,
+    TruncationReason, ambiguous, bootstrapping, fail, not_found, ok,
 };
 use sangkar_core::errors::AppError;
 use sangkar_core::repo_config::{WATCH_INTERVAL_MAX_MS, WATCH_INTERVAL_MIN_MS};
@@ -1461,15 +1461,23 @@ fn decoded(rendered: &str) -> Value {
 /// read back from the code under test.
 fn as_wire<T: Serialize>(envelope: &Envelope<T>, tool: &str) -> Value {
     let mut wire = serde_json::to_value(envelope).expect("the envelope serialises");
-    wire.as_object_mut()
-        .expect("an envelope is an object")
-        .shift_remove("next_tools");
-    wire["read_status"]
+    let fields = wire.as_object_mut().expect("an envelope is an object");
+    fields.shift_remove("next_tools");
+    for key in ["truncation_reason", "next", "payload"] {
+        if fields.get(key) == Some(&Value::Null) {
+            fields.shift_remove(key);
+        }
+    }
+    fields["read_status"]
         .as_object_mut()
         .expect("read_status is an object")
         .shift_remove("decisive");
     if tool == "index" {
-        wire["coverage"] = Value::Null;
+        fields["coverage"] = Value::Null;
+    } else if let Some(Value::Object(coverage)) = fields.get_mut("coverage")
+        && matches!(coverage.get("not_indexed"), Some(Value::Array(items)) if items.is_empty())
+    {
+        coverage.shift_remove("not_indexed");
     }
     wire
 }
@@ -1726,9 +1734,10 @@ const STATUS_GOLDEN: &str = concat!(
 
 /// The envelope a golden's `stdout` carries, read back through the Rust contract type.
 ///
-/// The captured stdout has no `next_tools` key, but `Envelope` requires one to deserialise. An empty
-/// `next_tools` is inserted into the parsed copy used for the typed read only. The returned stdout is
-/// the untouched capture and is the byte expectation for the wire.
+/// The captured stdout has no `next_tools` key, and the wire omits an empty `not_indexed`, but the
+/// typed `Envelope` requires both to deserialise. An empty `next_tools` and an empty `not_indexed`
+/// are inserted into the parsed copy used for the typed read only. The returned stdout is the
+/// untouched capture and is the byte expectation for the wire.
 fn golden_envelope() -> (String, Envelope<Value>) {
     let captured = fs::read_to_string(STATUS_GOLDEN).expect("the captured status golden");
     let captured: Value = serde_json::from_str(&captured).expect("the golden is a JSON document");
@@ -1748,6 +1757,9 @@ fn golden_envelope() -> (String, Envelope<Value>) {
         .expect("the golden's stdout is an envelope object")
         .entry("next_tools")
         .or_insert(json!([]));
+    if let Some(coverage) = parsed.get_mut("coverage").and_then(Value::as_object_mut) {
+        coverage.entry("not_indexed").or_insert(json!([]));
+    }
     let envelope = serde_json::from_value(parsed).expect("the golden's stdout is an envelope");
     (stdout, envelope)
 }
@@ -1872,9 +1884,14 @@ fn index_writes_coverage_null_and_every_other_tool_keeps_its_coverage() {
     let envelope = status_envelope();
     let index = decoded(&render_toon(&envelope, "index").expect("TOON"));
     assert_eq!(index["coverage"], Value::Null);
+    let index_json: Value =
+        serde_json::from_str(body_of(&render_json(&envelope, "index").expect("JSON")))
+            .expect("JSON");
+    assert_eq!(index_json["coverage"], Value::Null);
     let status = decoded(&render_toon(&envelope, "status").expect("TOON"));
     assert_eq!(status["coverage"]["complete"], json!(true));
     assert_eq!(status["coverage"]["indexed"], json!(530));
+    assert!(status["coverage"].get("not_indexed").is_none());
 }
 
 #[test]
@@ -1887,8 +1904,6 @@ fn the_projection_keeps_the_envelope_key_order_without_the_withdrawn_keys() {
         "coverage",
         "totals",
         "truncated",
-        "truncation_reason",
-        "next",
         "payload",
     ];
     for tool in ["status", "index"] {
@@ -1897,13 +1912,15 @@ fn the_projection_keeps_the_envelope_key_order_without_the_withdrawn_keys() {
         assert_eq!(key_order(&json_value), expected, "{tool} JSON order");
         let toon = decoded(&render_toon(&envelope, tool).expect("TOON"));
         assert_eq!(key_order(&toon), expected, "{tool} TOON order");
-        let read_status: Value = serde_json::from_str(body_of(&json)).expect("JSON");
-        let keys: Vec<&String> = read_status["read_status"]
+        let wire: Value = serde_json::from_str(body_of(&json)).expect("JSON");
+        let keys: Vec<&String> = wire["read_status"]
             .as_object()
             .expect("object")
             .keys()
             .collect();
         assert_eq!(keys, ["generation", "indexed_at", "stale"]);
+        assert!(wire.get("truncation_reason").is_none(), "{tool}");
+        assert!(wire.get("next").is_none(), "{tool}");
     }
 }
 
@@ -1941,10 +1958,15 @@ fn a_truncated_page_keeps_its_continuation_and_the_typed_envelope_is_untouched()
             .with_next_tools(["search"]),
     );
     let wire = decoded(&render_toon(&envelope, "search").expect("TOON"));
-    assert_eq!(wire["truncated"], json!(true));
-    assert_eq!(wire["truncation_reason"], json!("page"));
-    assert_eq!(wire["next"], json!(CURSOR));
-    assert!(wire.get("next_tools").is_none());
+    let json: Value =
+        serde_json::from_str(body_of(&render_json(&envelope, "search").expect("JSON")))
+            .expect("JSON");
+    for (form, wire) in [("json", json), ("toon", wire)] {
+        assert_eq!(wire["truncated"], json!(true), "{form}");
+        assert_eq!(wire["truncation_reason"], json!("page"), "{form}");
+        assert_eq!(wire["next"], json!(CURSOR), "{form}");
+        assert!(wire.get("next_tools").is_none(), "{form}");
+    }
     // Projection reads the envelope by reference: the typed contract still carries both fields.
     assert!(!envelope.next_tools.is_empty());
     assert_eq!(envelope.read_status.decisive, None);
@@ -1959,4 +1981,54 @@ fn a_failure_envelope_keeps_its_error_object_on_the_wire() {
     assert_eq!(wire["error"]["message"], json!("store refused"));
     assert_eq!(wire["coverage"], Value::Null);
     assert!(wire.get("next_tools").is_none());
+}
+
+#[test]
+fn null_and_empty_envelope_keys_are_absent_from_json_and_toon() {
+    let envelope: Envelope<Value> =
+        fail(AppError::internal("store refused"), spec("store refused"));
+    let json: Value =
+        serde_json::from_str(body_of(&render_json(&envelope, "status").expect("JSON")))
+            .expect("JSON");
+    let toon = decoded(&render_toon(&envelope, "status").expect("TOON"));
+    for (form, wire) in [("json", json), ("toon", toon)] {
+        for key in ["truncation_reason", "next", "payload"] {
+            assert!(wire.get(key).is_none(), "{form} carries {key}");
+        }
+        assert!(
+            wire["coverage"].get("not_indexed").is_none(),
+            "{form} carries an empty not_indexed"
+        );
+        for key in [
+            "status",
+            "summary",
+            "read_status",
+            "coverage",
+            "totals",
+            "truncated",
+        ] {
+            assert!(wire.get(key).is_some(), "{form} lost {key}");
+        }
+        assert!(wire.get("error").is_some(), "{form} lost error");
+    }
+}
+
+#[test]
+fn a_non_empty_not_indexed_list_survives_the_wire_projection() {
+    let mut coverage = clean();
+    coverage
+        .not_indexed
+        .push(NotIndexedEntry::new("src/a.ts", "binary"));
+    let envelope = ok(json!({}), EnvelopeSpec::new(SUMMARY, fresh(), coverage));
+    let json: Value =
+        serde_json::from_str(body_of(&render_json(&envelope, "status").expect("JSON")))
+            .expect("JSON");
+    let toon = decoded(&render_toon(&envelope, "status").expect("TOON"));
+    for (form, wire) in [("json", json), ("toon", toon)] {
+        assert_eq!(
+            wire["coverage"]["not_indexed"][0]["path"],
+            json!("src/a.ts"),
+            "{form}"
+        );
+    }
 }

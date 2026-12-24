@@ -62,7 +62,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use sangkar_core::budget::{BYTES_PER_TOKEN, emit};
+use sangkar_core::budget::{BYTES_PER_TOKEN, Drops, emit_paged};
 use sangkar_core::cursor::{CursorExpectation, CursorPayload, CursorRefusal, CursorResult};
 use sangkar_core::envelope::{
     Coverage, Envelope, EnvelopeSpec, ReadStatus, TotalRelation, Totals, TruncationReason,
@@ -70,7 +70,6 @@ use sangkar_core::envelope::{
 };
 use sangkar_core::errors::{AppError, ErrorCode};
 use sangkar_domain::coverage::{CoverageScope, assemble, coverage_source};
-use sangkar_domain::diff::sha256_hex;
 use sangkar_domain::neighbors::{
     Direction, GroupedNeighbors, NeighbourGroup, NeighbourItem, NeighbourSource, expand,
 };
@@ -156,7 +155,9 @@ const EXTERNAL_FLAG_BYTES: u64 = r#","external":true"#.len() as u64;
 const IS_TEST_FLAG_BYTES: u64 = r#","is_test":true"#.len() as u64;
 const CYCLE_FLAG_BYTES: u64 = r#","cycle":true"#.len() as u64;
 
-/// One neighbour as the payload shows it: identity, where to read it, which hop found it.
+/// One neighbour as the payload shows it: identity, which hop found it, where it is declared.
+///
+/// The file path is not repeated here: `qn` already begins with it, before the first `::`.
 ///
 /// `external`, `is_test` and `cycle` are present only when true: a repo-relative, non-test neighbour
 /// is the normal case, and a repeated `false` is pure payload weight. `cycle` is therefore a claim
@@ -167,7 +168,6 @@ struct TraceItem {
     id: i64,
     qn: String,
     kind: String,
-    file: String,
     line: i64,
     hop: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -355,18 +355,13 @@ fn effective_args(args: &TraceArgs) -> Map<String, Value> {
     wire
 }
 
-/// The `argsHash` a cursor binds (`DATABASE.md` §8): `sha256:<hex>` over the effective arguments —
-/// after defaults, without the cursor itself — so `{query:"x"}` and `{query:"x", depth:2}` are the
-/// same call and a resume cannot silently address a different query.
-///
-/// The digest is [`sha256_hex`], the workspace's one SHA-256: it lives in `sangkar_domain::diff`
-/// because the indexer writes digests, but it is a plain content hash over any bytes, and reusing it
-/// costs no dependency. `sha2` is already in the workspace through `sangkar-core::cursor`; adding it
-/// here would be a second copy of the same primitive plus a hex encoder, for no gain.
+/// The `argsHash` a cursor binds (`DATABASE.md` §8): the uniform 16-hex identity over the effective
+/// arguments — after defaults, without the cursor itself — so `{query:"x"}` and
+/// `{query:"x", depth:2}` are the same call and a resume cannot silently address a different query.
 #[must_use]
 pub fn args_hash_of(args: &TraceArgs) -> String {
     let text = Value::Object(effective_args(args)).to_string();
-    format!("sha256:{}", sha256_hex(text.as_bytes()))
+    sangkar_core::cursor::args_digest(&text)
 }
 
 /// The candidates of an ambiguous or missing answer, each carrying the call that resolves it. `qn` is
@@ -490,7 +485,6 @@ fn to_item(item: &NeighbourItem, cycles: &CycleFlags) -> TraceItem {
         id: item.id,
         qn: item.qn.clone(),
         kind: item.kind.clone(),
-        file: item.file.clone(),
         line: item.line,
         hop: item.hop,
         external: item.external.then_some(true),
@@ -557,7 +551,6 @@ impl Sizing {
             id: 0,
             qn: String::new(),
             kind: String::new(),
-            file: String::new(),
             line: 0,
             hop: 0,
             external: None,
@@ -581,7 +574,6 @@ impl Sizing {
             - 1
             + item.qn.len() as u64
             + item.kind.len() as u64
-            + item.file.len() as u64
             + if item.external == Some(true) {
                 EXTERNAL_FLAG_BYTES
             } else {
@@ -755,20 +747,33 @@ fn leading_survivors(payload: Option<&Value>, page: &[FlatEntry]) -> usize {
     survived
 }
 
-fn unresolved_of(rows: &[UnresolvedRef]) -> Vec<TraceUnresolved> {
+/// Whether an unresolved site belongs to the traced node's span. A file node has no symbol span in
+/// the store sense even when its rows cover the whole file, so every site in the file stays listed.
+fn in_span_of(node: &NodeRow, row: &UnresolvedRef) -> bool {
+    node.kind == "file"
+        || node.start_line > node.end_line
+        || (node.start_line <= row.line && row.line <= node.end_line)
+}
+
+fn unresolved_row(row: &UnresolvedRef) -> TraceUnresolved {
+    TraceUnresolved {
+        file: row.file.clone(),
+        line: row.line,
+        name: row.raw_target.clone(),
+        bucket: bucket_of(row).as_str().to_owned(),
+        evidence: row
+            .evidence
+            .clone()
+            .or_else(|| row.evidence_kind.clone())
+            .unwrap_or_else(|| NO_EVIDENCE.to_owned()),
+        tier: UNRESOLVED_TIER,
+    }
+}
+
+fn unresolved_of(rows: &[UnresolvedRef], node: &NodeRow) -> Vec<TraceUnresolved> {
     rows.iter()
-        .map(|row| TraceUnresolved {
-            file: row.file.clone(),
-            line: row.line,
-            name: row.raw_target.clone(),
-            bucket: bucket_of(row).as_str().to_owned(),
-            evidence: row
-                .evidence
-                .clone()
-                .or_else(|| row.evidence_kind.clone())
-                .unwrap_or_else(|| NO_EVIDENCE.to_owned()),
-            tier: UNRESOLVED_TIER,
-        })
+        .filter(|row| in_span_of(node, row))
+        .map(unresolved_row)
         .collect()
 }
 
@@ -862,26 +867,34 @@ fn head_of(node: &NodeRow, counts: &Counts, direction: Direction) -> String {
     }
 }
 
-/// The unresolved evidence as a summary must state it: the scope's count, the bucket it was filtered
-/// to, and how many rows that filter hid.
+/// The unresolved evidence as a summary must state it: the listed (span-scoped) count, the file-wide
+/// total it differs from, the bucket it was filtered to, and how many rows that filter hid.
 struct EvidenceFacts {
+    listed: usize,
     total: u64,
     bucket: Option<UnresolvedBucket>,
     hidden: usize,
 }
 
 /// The evidence sentence every trace summary ends with. A shortened list may never read as a complete
-/// one: when the `unresolved` filter is active the line names the bucket and the number of rows it
-/// removed, so `3 unresolved call sites` on a filtered answer is not taken for the scope's total.
+/// one: the listed count is the span-scoped rows, and when the file holds more the sentence names that
+/// file-wide total. When the `unresolved` filter is active the line also names the bucket and the
+/// number of rows it removed, so `3 unresolved call sites` on a filtered answer is not taken for the
+/// scope's total.
 fn evidence_sentence(node: &NodeRow, facts: &EvidenceFacts) -> String {
-    if facts.total == 0 {
+    if facts.listed == 0 && facts.total == 0 {
         return ".".to_owned();
     }
-    let plural = if facts.total == 1 { "" } else { "s" };
+    let plural = if facts.listed == 1 { "" } else { "s" };
     let count = format!(
         "; {} unresolved call site{plural} in {}",
-        facts.total, node.path
+        facts.listed, node.path
     );
+    let count = if facts.listed as u64 == facts.total {
+        count
+    } else {
+        format!("{count} ({} in file)", facts.total)
+    };
     match facts.bucket {
         None if facts.hidden == 0 => format!("{count}."),
         None => format!("{count}, {} non-material hidden.", facts.hidden),
@@ -1036,16 +1049,17 @@ impl Traced<'_> {
         })
     }
 
-    /// The minter `emit` is handed. `dropped` is deliberately not the resume position: `emit` counts the
-    /// rows it removed, and a removed row can be a whole group from the middle of the sequence rather
-    /// than the tail, so only the page boundary computed here is an offset a resumed call may trust. The
-    /// count is logged instead, which is what makes a surprising truncation diagnosable.
-    fn mint(&self, position: u64) -> impl FnMut(usize) -> String + '_ {
-        move |dropped| {
+    /// The minter `emit_paged` is handed. The dropped total is deliberately not the resume position:
+    /// it counts rows removed from the grouped payload, which can be a whole group from the middle of
+    /// the sequence rather than the tail, so only the page boundary computed here is an offset a
+    /// resumed call may trust. The count is logged instead, which is what makes a surprising
+    /// truncation diagnosable.
+    fn mint(&self, position: u64) -> impl FnMut(&Drops) -> String + '_ {
+        move |drops| {
             self.ctx.log.debug(
                 "trace page truncated",
                 &[
-                    ("dropped", LogField::Int(dropped as i64)),
+                    ("dropped", LogField::Int(drops.total() as i64)),
                     ("resume_at", LogField::Int(position as i64)),
                 ],
             );
@@ -1102,7 +1116,7 @@ impl Traced<'_> {
         if truncated {
             spec = spec.with_truncation(TruncationReason::Budget, Some(self.sign(end)));
         }
-        emit(
+        emit_paged(
             ok(payload_value(&self.payload_of(entries))?, spec),
             self.budget_tokens,
             self.mint(end),
@@ -1173,12 +1187,12 @@ impl Traced<'_> {
             .with_totals(self.totals.clone())
             .with_next_tools(NEXT_TOOLS_NARROWER)
             .with_truncation(TruncationReason::Budget, None);
-        let mut served = emit(
+        let mut served = emit_paged(
             ok(payload_value(&self.payload_of(&[]))?, spec),
             self.budget_tokens,
             // A terminal page never carries a token: the cut is already at the envelope's floor, so a
             // minted position could only repeat the one this call was given.
-            |_dropped| String::new(),
+            |_drops| String::new(),
         )?;
         served.next = None;
         served.next_tools = NEXT_TOOLS_NARROWER
@@ -1297,21 +1311,24 @@ fn traced(
     let evidence_allowance = allowance_of(budget_tokens) / EVIDENCE_SHARE;
     let not_indexed = cap_rows(&assembly.coverage.not_indexed, evidence_allowance / 2)?;
     let census = census_of(assembly.coverage.unresolved_edges, &assembly.unresolved);
-    let unresolved_all = unresolved_of(&assembly.unresolved);
-    // The filter narrows what is listed, never what was counted: the census above and `coverage` both
-    // describe the scope, so a bucket answer says "some of N" and the summary says how many it hid.
-    // Without a filter only the material rows are listed: they are the ones that can explain why a
-    // scope is incomplete. The non-material rows stay in the census and are named in the summary.
-    let listed: Vec<TraceUnresolved> = unresolved_all
+    let unresolved_all = unresolved_of(&assembly.unresolved, &node);
+    // The spans and the filter narrow what is listed, never what was counted: the census above and
+    // `coverage` both describe the file-wide scope, so a bucket answer says "some of N" and the
+    // summary says how many it hid. Without a filter only the material rows are listed: they are the
+    // ones that can explain why a scope is incomplete. The non-material rows stay in the census and
+    // are named in the summary.
+    let listed: Vec<TraceUnresolved> = assembly
+        .unresolved
         .iter()
-        .zip(&assembly.unresolved)
-        .filter(|(row, raw)| match args.unresolved {
-            None => is_material(raw),
-            Some(bucket) => row.bucket == bucket.as_str(),
+        .filter(|row| in_span_of(&node, row))
+        .filter(|row| match args.unresolved {
+            None => is_material(row),
+            Some(bucket) => bucket_of(row) == bucket,
         })
-        .map(|(row, _)| row.clone())
+        .map(unresolved_row)
         .collect();
     let evidence = EvidenceFacts {
+        listed: listed.len(),
         total: census.total,
         bucket: args.unresolved,
         hidden: unresolved_all.len() - listed.len(),
@@ -1503,9 +1520,10 @@ fn answer(ctx: &ToolContext, args: &TraceArgs) -> Result<Envelope<Value>, AppErr
                 ),
             };
             let envelope = ambiguous(payload_value(&payload)?, spec);
-            let mut emitted = no_repeat(emit(envelope, args.budget_or_default(), |_dropped| {
-                sign_at(ctx, &session, session.start)
-            })?);
+            let mut emitted =
+                no_repeat(emit_paged(envelope, args.budget_or_default(), |_drops| {
+                    sign_at(ctx, &session, session.start)
+                })?);
             let shown = emitted
                 .payload
                 .as_ref()
@@ -1538,10 +1556,10 @@ fn answer(ctx: &ToolContext, args: &TraceArgs) -> Result<Envelope<Value>, AppErr
                 ),
             };
             let envelope = not_found(payload_value(&payload)?, spec);
-            Ok(no_repeat(emit(
+            Ok(no_repeat(emit_paged(
                 envelope,
                 args.budget_or_default(),
-                |_dropped| sign_at(ctx, &session, session.start),
+                |_drops| sign_at(ctx, &session, session.start),
             )?))
         }
         resolution @ Resolution::Ok { .. } => traced(ctx, args, resolution, &session),

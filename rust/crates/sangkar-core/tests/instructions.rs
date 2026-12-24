@@ -5,12 +5,12 @@ use sangkar_core::instructions::{INSTRUCTIONS_TEXT, TOOL_NAMES, next_tools_for};
 
 /// The byte count of `sangkar-core/assets/INSTRUCTIONS.md`, which `INSTRUCTIONS_TEXT` embeds,
 /// trailing newline included. Pinned as a literal so an edit to either side fails the build.
-const INSTRUCTIONS_BYTES: usize = 6971;
+const INSTRUCTIONS_BYTES: usize = 7131;
 
 /// The same text counted in characters. A byte count alone would accept a swap of a two-byte dash
 /// for two ASCII bytes; the pair of pins closes the cheap way to keep the byte count and lose the
 /// guide.
-const INSTRUCTIONS_CHARS: usize = 6971;
+const INSTRUCTIONS_CHARS: usize = 7131;
 
 #[test]
 fn the_guide_embeds_the_pinned_bytes() {

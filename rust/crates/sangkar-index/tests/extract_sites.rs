@@ -13,7 +13,7 @@
 //! The grammars are `LANGUAGE` constants linked into this binary, so nothing here reaches the network
 //! or a WASM directory.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sangkar_index::extract::{
     EXTRACTED_CANDIDATE, ExtractResult, NODE_KINDS, RAW_EDGE_KINDS, REFERENCE_SITES, RawEdge,
@@ -86,6 +86,81 @@ const PYTHON_ORDER: &str = r#"class Widget(Base):
     def paint(self):
         a.b(parts)
         return a
+"#;
+
+/// Every Python annotation and assignment form that yields a receiver type, beside the forms the
+/// contract rejects: generics, two-type unions and other subscripts.
+const PYTHON_TYPE_FACTS_PATH: &str = "src/facts.py";
+const PYTHON_TYPE_FACTS: &str = r#"from typing import Optional
+
+
+class Service:
+    pass
+
+
+class Repo:
+    pass
+
+
+class App:
+    name: str
+    repo: Repo
+    optional_repo: Optional[Repo]
+    quoted: "Repo"
+    dotted: pkg.Repo
+    union_none: Repo | None
+    none_union: None | Repo
+    string_union: "pkg.Repo" | None
+    generic: list[Repo]
+    other_union: Repo | Service
+    nested_generic: Optional[list[Repo]]
+    subscript: dict[str, Repo]
+
+    def __init__(self,
+                 svc: Service,
+                 dotted_svc: pkg.Service,
+                 optional_svc: Optional[Service],
+                 union_svc: Service | None,
+                 reverse_svc: None | Service,
+                 quoted_svc: "Service",
+                 quoted_dotted: "pkg.Service",
+                 optional_quoted: Optional["pkg.Service"],
+                 bad_generic: list[Service],
+                 bad_union: Service | Repo,
+                 bad_optional_union: Optional[Service | Repo],
+                 bad_subscript: dict[str, Service]):
+        self.repo = Repo()
+        self.dotted = pkg.Repo()
+        self.typed: Service = Service()
+        self.optional_typed: Optional[Repo] = None
+        self.quoted: "Repo" = None
+        self.string_typed: "pkg.Repo" = None
+        self.bad_generic: list[Repo] = []
+        self.bad_union: Service | Repo = None
+        self.bad_optional: Optional[list[Repo]] = None
+        self.bad_subscript: dict[str, Repo] = {}
+        self.loose = something
+        self.also_loose = factory
+        local: Service = Service()
+        self.repo.save()
+
+    def run(self,
+            svc: Service,
+            bad: list[Service],
+            union: Service | Repo,
+            optional: Optional[Service],
+            reverse: Service | None,
+            quoted: "pkg.Service",
+            optional_quoted: Optional["Service"]):
+        return svc
+
+
+top_level: Service = Service()
+
+
+def module_fn(arg: Service, bad: list[Service], union: Service | Repo):
+    local: Service = Service()
+    return arg
 "#;
 
 /// A superclass, an interface list and a `new`: the shapes Python's grammar has no node for.
@@ -184,6 +259,20 @@ fn edge<'a>(result: &'a ExtractResult, kind: &str, target: &str) -> &'a RawEdge 
             targets(result, kind)
         ),
     }
+}
+
+fn facts<'a>(
+    map: &'a BTreeMap<String, BTreeMap<String, String>>,
+    qn: &str,
+) -> Vec<(&'a str, &'a str)> {
+    map.get(qn)
+        .map(|inner| {
+            inner
+                .iter()
+                .map(|(name, ty)| (name.as_str(), ty.as_str()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[test]
@@ -494,4 +583,76 @@ fn every_edge_this_half_emits_is_a_candidate_with_a_source_a_target_and_a_line()
         ]
     );
     assert_eq!(RAW_EDGE_KINDS.len(), 6);
+}
+
+#[test]
+fn python_parameter_annotations_record_every_accepted_form_and_no_rejected_form() {
+    let result = extract(PYTHON_TYPE_FACTS_PATH, PYTHON_TYPE_FACTS, LangId::Python);
+    assert_eq!(
+        facts(&result.type_facts.params, "src/facts.py::App.__init__"),
+        [
+            ("dotted_svc", "pkg.Service"),
+            ("optional_quoted", "pkg.Service"),
+            ("optional_svc", "Service"),
+            ("quoted_dotted", "pkg.Service"),
+            ("quoted_svc", "Service"),
+            ("reverse_svc", "Service"),
+            ("svc", "Service"),
+            ("union_svc", "Service"),
+        ]
+    );
+    assert_eq!(
+        facts(&result.type_facts.params, "src/facts.py::App.run"),
+        [
+            ("optional", "Service"),
+            ("optional_quoted", "Service"),
+            ("quoted", "pkg.Service"),
+            ("reverse", "Service"),
+            ("svc", "Service"),
+        ]
+    );
+    assert_eq!(
+        facts(&result.type_facts.params, "src/facts.py::module_fn"),
+        [("arg", "Service")]
+    );
+}
+
+#[test]
+fn python_class_attributes_record_class_annotations_and_self_assignments() {
+    let result = extract(PYTHON_TYPE_FACTS_PATH, PYTHON_TYPE_FACTS, LangId::Python);
+    assert_eq!(
+        facts(&result.type_facts.attrs, "src/facts.py::App"),
+        [
+            ("dotted", "pkg.Repo"),
+            ("name", "str"),
+            ("none_union", "Repo"),
+            ("optional_repo", "Repo"),
+            ("optional_typed", "Repo"),
+            ("quoted", "Repo"),
+            ("repo", "Repo"),
+            ("string_typed", "pkg.Repo"),
+            ("string_union", "pkg.Repo"),
+            ("typed", "Service"),
+            ("union_none", "Repo"),
+        ]
+    );
+    assert!(
+        !result
+            .type_facts
+            .attrs
+            .contains_key("src/facts.py::Service")
+    );
+}
+
+#[test]
+fn non_python_languages_produce_no_receiver_type_facts() {
+    for (path, source, lang) in [
+        (JAVA_PATH, JAVA, LangId::Java),
+        (RUBY_PATH, RUBY, LangId::Ruby),
+        (TS_NON_NULL_PATH, TS_NON_NULL, LangId::TypeScript),
+    ] {
+        let result = extract(path, source, lang);
+        assert!(result.type_facts.params.is_empty(), "{path}");
+        assert!(result.type_facts.attrs.is_empty(), "{path}");
+    }
 }

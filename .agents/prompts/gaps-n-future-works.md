@@ -26,7 +26,8 @@ the root `install.sh` and `install.ps1` verify and install. The `rust-migration`
 `pwsh -NoProfile -File scripts/test-install.ps1` (57 checks), and the local asset-shape build, whose
 `tar -tzf` prints exactly `sangkar`.
 
-Everything below was measured on this tree, not carried over from the TypeScript implementation. The run:
+Everything in this section, unless marked otherwise, was measured on this tree, not carried over from the
+TypeScript implementation. The run:
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -64,7 +65,10 @@ things the suite does **not** catch, each with the query that produced its numbe
    `receiver_type_unknown`, 10 251 `dynamic_property_call`, 3 604 `external_package`, 1 661 `builtin_stdlib`,
    1 378 `ambiguous`, 7 `internal_module`. `total_relation` is therefore `gte` almost everywhere: only **458**
    of 5 274 nodes have a test within two hops (222 at depth 1, 236 at depth 2) and **4 816** have none, so
-   `test_gaps` lists unproven coverage beside absent coverage and cannot tell them apart.
+   `test_gaps` lists unproven coverage beside absent coverage and cannot tell them apart. The Python tree
+   measured after phase 2 (below) still leaves **20 078** unresolved sites against **4 267** `calls` edges —
+   82.5 %, with 5 858 `receiver_type_unknown` and 2 797 `builtin_stdlib` — so the bottleneck persists even
+   where receiver typing now binds annotated parameters and `self` attributes.
 4. **Discovery walks a nested `target/` it cannot see the ignore rules for.** `ALWAYS_EXCLUDED` is
    `.git`, `node_modules`, `.sangkar`, `dist`, `vendor`, and the ignore rules come from the root `.gitignore`
    and `.sangkarignore` only — a crate's own `.gitignore` is not read. The two spike workspaces under
@@ -72,6 +76,23 @@ things the suite does **not** catch, each with the query that produced its numbe
    real files (9 nodes, 14 unresolved rows) and **2 143** of the 2 458 `not_indexed` rows are under
    `rust/spikes/*/target/` (`.o`, `.rlib`, `.rmeta`, `.d`, `.json`, build-script stdout/stderr). The root
    `rust/target/` is pruned because the root `.gitignore` names it; a third-party crate's is not.
+
+**Python recall and entry points, measured after `tool-response-efficiency` phase 2 (not this tree).** On
+2026-12-24 the debug binary full-indexed `/home/ljosalfar-server/Documents/apps/labs/cognesia` (commit
+`60ba2b7`, clean tree) into `/tmp/tre-measure`, publishing generation `g-a344fc`; nothing was written inside
+the target tree (its `.sangkar` is absent). That tree has **681 files** (677 python, 4 javascript), **5 689
+nodes**, **12 132 edges** (5 008 `contains`, 4 267 `calls`, 1 146 `references`, 946 `imports`, 631
+`tested_by`, 134 `inherits`), **20 078 unresolved** call sites — 82.5 % of 24 345 call sites, ≈4.7:1 — of
+which **7 676** are `material`. The unresolved census (recomputed at read time after the Python
+stdlib-receiver fix, which moved 941 sites from `receiver_type_unknown` to `builtin_stdlib`): 7 171
+`dynamic_property_call`, 5 858 `receiver_type_unknown`, 3 322 `external_package`, 2 797 `builtin_stdlib`, 930 `ambiguous`, 0
+`internal_module`. **149** nodes have `is_entry = 1` and `reachable_count` set; `summary scope=repo` reports
+the top 10 (`ENTRY_POINT_LIMIT`) and 3 flows (`FLOW_LIMIT`). The plan's earlier `cognesia-server` baseline
+(18 350 nodes, 69 121 edges, 66 066 unresolved, 30 648 `receiver_type_unknown`, 0 entry points at `8b1cceb`)
+is a different tree — `cognesia-server` is not on this machine — so the two are not a like-for-like delta.
+Remaining gap: receiver typing binds annotated parameters and `self` attributes, yet 20 078 unresolved
+sites remain (5 858 `receiver_type_unknown`, 7 171 `dynamic_property_call`) and entry detection is a
+decorator-name match on `.py` files only.
 
 **The graph-health columns, measured at the same generation.** The publish derives `ca`, `ce`, `scc_id` and
 `in_cycle` over `('calls','imports','inherits','implements')`, and on this tree that subgraph is **10 376**
@@ -159,9 +180,11 @@ PY
 
 `status --json --detail diagnostics` is where the unresolved census comes from (`payload.unresolved`:
 `material` and the six buckets, with `coverage.unresolved_edges` the flat total the buckets sum to).
-`entryPoints` is also empty on this tree, for a reason the suite pins rather than catches:
-`node_metrics.is_entry` is **0** for all 5 274 nodes, so `summary`'s flows are empty and the census goldens
-record agreement with the TypeScript build, not an ordering.
+`entryPoints` is also empty on this tree's generation `g-fea9d1`, for a reason the suite pins rather than
+catches: `node_metrics.is_entry` is **0** for all 5 274 nodes, so `summary`'s flows are empty and the census
+goldens record agreement with the TypeScript build, not an ordering. On the Python tree measured after phase
+2 (above), **149** nodes carry `is_entry = 1` with `reachable_count` set, and `summary scope=repo` reports
+10 entry points and 3 flows, so entry points and flows are now populated for decorated Python handlers.
 
 One grammar substitution is **measured**, not assumed, and it is the only allowance the Rust census golden
 carries: `base.Deposit(amount)` at `rust/tests/parity/fixtures/polyglot/src/Account.cs:22`. The wasm

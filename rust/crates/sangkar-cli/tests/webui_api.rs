@@ -693,7 +693,7 @@ fn health_routes_agree_with_the_tool_answers() {
     assert_eq!(blast["entry_points"], json!([]));
     assert_eq!(
         blast["absence"]["entry_points"],
-        "no published entry-point rows: is_entry is unpopulated and no endpoint pass runs"
+        "no decorated entry handler was found: entry points are detected for Python route/task/command decorators only"
     );
     let dependents = blast["dependents"]["items"].as_array().unwrap();
     assert!(

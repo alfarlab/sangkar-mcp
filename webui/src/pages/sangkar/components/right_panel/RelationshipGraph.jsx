@@ -21,6 +21,8 @@ const DRAG_THRESHOLD = 4;
 const FIT_PAD = 8;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const text = value => String(value ?? '');
+// Trace neighbour rows carry no `file`; the qualified name's prefix is the declaration path.
+const pathOf = item => text(item?.qn).split('::')[0];
 
 const KIND = 'rounded px-1.5 py-0.5 font-mono text-[0.625rem] bg-accent-soft text-accent';
 const KIND_CLASS = 'rounded px-1.5 py-0.5 font-mono text-[0.625rem] bg-warning-soft text-warning';
@@ -34,6 +36,7 @@ const PLACEHOLDER = `grid min-h-0 flex-1 place-content-center rounded-xl border 
 const HEADING_TOGGLE = 'flex min-w-0 items-center gap-1 rounded px-1 py-0.5 text-[0.9375rem] font-semibold text-foreground hover:bg-hover';
 
 function GraphCard({ symbol, focused = false, onSelect }) {
+  const path = pathOf(symbol);
   const detail = (
     <>
       <span class="flex items-center justify-between gap-2 text-[10px] text-muted">
@@ -41,7 +44,7 @@ function GraphCard({ symbol, focused = false, onSelect }) {
         {(symbol.line ?? symbol.lines?.[0]) != null && <span>L{symbol.line ?? symbol.lines[0]}</span>}
       </span>
       <span class={focused ? 'wrap-anywhere whitespace-normal font-semibold text-foreground' : 'truncate font-semibold text-foreground'}>{symbolName(symbol)}</span>
-      <span class="truncate text-[11px] text-muted" title={symbol.file}>{symbol.file}</span>
+      <span class="truncate text-[11px] text-muted" title={path}>{path}</span>
     </>
   );
 
@@ -242,17 +245,20 @@ function EdgeList({ rows, onSelect }) {
   return (
     <Paged items={rows} label="Relationship rows" render={(page, start) => (
       <ol class="grid shrink-0 gap-1.5" aria-label="Relationships">
-        {page.map(({ side, edge, tier, item }, index) => (
-          <li key={start + index} class="dashboard-surface grid px-1.5 py-0.5">
-            <span class="truncate text-xs text-muted" title={item.file ? `${item.file}:${item.line}` : undefined}>
-              {side === 'in' ? 'Incoming' : 'Outgoing'} {edge} ({tier}){item.file && ` · ${item.file}:${item.line}`}
-            </span>
-            {item.external ? <span class="truncate font-mono text-xs" title={item.qn}>{item.qn} (external)</span> : (
-              <button type="button" class="block w-full truncate text-left font-mono text-xs text-accent hover:underline" title={item.qn}
-                onClick={() => onSelect(item)}>{item.qn}</button>
-            )}
-          </li>
-        ))}
+        {page.map(({ side, edge, tier, item }, index) => {
+          const path = pathOf(item);
+          return (
+            <li key={start + index} class="dashboard-surface grid px-1.5 py-0.5">
+              <span class="truncate text-xs text-muted" title={`${path}:${item.line}`}>
+                {side === 'in' ? 'Incoming' : 'Outgoing'} {edge} ({tier}) · {path}:{item.line}
+              </span>
+              {item.external ? <span class="truncate font-mono text-xs" title={item.qn}>{item.qn} (external)</span> : (
+                <button type="button" class="block w-full truncate text-left font-mono text-xs text-accent hover:underline" title={item.qn}
+                  onClick={() => onSelect(item)}>{item.qn}</button>
+              )}
+            </li>
+          );
+        })}
       </ol>
     )} />
   );
