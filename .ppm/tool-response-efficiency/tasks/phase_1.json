@@ -9,23 +9,24 @@
       "size": "M",
       "files": [
         "rust/crates/sangkar-tools/src/trace/handler.rs",
-        "rust/crates/sangkar-tools/tests/trace.rs"
+        "rust/crates/sangkar-tools/tests/trace.rs",
+        "webui/src/pages/sangkar/components/right_panel/RelationshipGraph.jsx"
       ],
       "details": {
         "goal": "`trace X` lists only unresolved sites inside X, and its rows stop repeating the path.",
-        "contract": "- `unresolved_of` (:758) keeps rows with `node.start_line <= row.line <= node.end_line` for the listed `payload.unresolved`; when the node has no span (file node) keep all. `coverage.unresolved_edges`, `unresolved_census`, `totals.*` and the `total_relation` rule keep the file-wide scope (never upgrade `eq`).\n- `summary` text counts the listed rows and names the file-wide total when they differ (e.g. `2 unresolved call sites in X (23 in file)`).\n- `items` rows (:166-172, :488-495) become `{id, qn, kind, line, hop}`; `file` dropped. TraceNode keeps `file` internally if other code needs it.\n- Error, ambiguous and not_found shapes unchanged.",
+        "contract": "- `unresolved_of` (:758) keeps rows with `node.start_line <= row.line <= node.end_line` for the listed `payload.unresolved`; when the node has no span (file node) keep all. `coverage.unresolved_edges`, `unresolved_census`, `totals.*` and the `total_relation` rule keep the file-wide scope (never upgrade `eq`).\n- `summary` text counts the listed rows and names the file-wide total when they differ (e.g. `2 unresolved call sites in X (23 in file)`).\n- `items` rows (:166-172, :488-495) become `{id, qn, kind, line, hop}`; `file` dropped. TraceNode keeps `file` internally if other code needs it.\n- The webui serves the same payload: RelationshipGraph.jsx:247-248 derives the path from `item.qn` (text before the first `::`) instead of `item.file`; grep webui/src for any other trace-item `file` reader and fix it the same way.\n- Error, ambiguous and not_found shapes unchanged.\n- Golden-equality tests in trace.rs may fail until TRE-106: skip exactly those with `-- --skip <name>` and list them in progress.",
         "steps": [
-          "Read the item column list, `unresolved_of` and the summary builder.",
+          "Read the item column list, `unresolved_of`, the summary builder and the webui item readers.",
           "Filter listed unresolved rows by span; adjust summary wording.",
-          "Drop `file` from item rows.",
+          "Drop `file` from item rows; derive the path in RelationshipGraph.jsx.",
           "Add trace.rs cases: a method spanning lines 10-14 in a file with unresolved sites at 3, 12, 40 lists only 12 while census counts 3; item rows have no `file` key.",
           "Run the task verification."
         ],
-        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test trace   (exit 0)"
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test trace -- --skip <golden tests>   (exit 0; skipped names recorded)\nnpm --prefix webui test   (exit 0)\nnpm --prefix webui run build   (exit 0)"
       },
       "status": "todo",
       "progress": [],
-      "updated_at": "2026-12-24T06:35:20Z"
+      "updated_at": "2026-12-24T06:54:34Z"
     },
     {
       "id": "TRE-102",
@@ -69,11 +70,11 @@
           "Add search.rs cases: Python file with module node returns one row; `kind=module` still returns the module; pagination over a collapsed set has no gaps or repeats.",
           "Run the task verification."
         ],
-        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test search   (exit 0)"
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test search -- --skip <golden tests>   (exit 0; skipped names recorded)"
       },
       "status": "todo",
       "progress": [],
-      "updated_at": "2026-12-24T06:35:20Z"
+      "updated_at": "2026-12-24T06:54:34Z"
     },
     {
       "id": "TRE-104",
@@ -96,11 +97,11 @@
           "Add expand.rs cases: outline rows have `name` not `qn`; feeding a member name plus path back to expand returns that member.",
           "Run the task verification."
         ],
-        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test expand   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-domain --test resolve_neighbors   (exit 0)"
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test expand -- --skip <golden tests>   (exit 0; skipped names recorded)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-domain --test resolve_neighbors   (exit 0)"
       },
       "status": "todo",
       "progress": [],
-      "updated_at": "2026-12-24T06:35:20Z"
+      "updated_at": "2026-12-24T06:54:34Z"
     },
     {
       "id": "TRE-105",
@@ -115,7 +116,7 @@
       ],
       "details": {
         "goal": "`status`, `summary` and `impact` agree on `stale` and on repo-wide `skipped` for the same generation.",
-        "contract": "- summary (:1497-1504) and impact (:753-760): `read_status.stale`/`stale_reason`/`stale_checked_at` and the 'N files changed since index' text come from `sangkar_domain::freshness::check_freshness` (same options `status` passes). `changed_since` stays the source of the change set only.\n- summary `scope=repo` builds coverage with the repository-wide scope (no top-level prefix list, :1537-1545), so `coverage.skipped` equals status's repo-wide count. `scope=area`/`change` keep their scopes.\n- No change to change-set contents, risk scoring or totals.",
+        "contract": "- summary (:1497-1504) and impact (:753-760): `read_status.stale`/`stale_reason`/`stale_checked_at` and the 'N files changed since index' text come from `sangkar_domain::freshness::check_freshness` (same options `status` passes). `changed_since` stays the source of the change set only.\n- summary `scope=repo` builds coverage with the repository-wide scope (no top-level prefix list, :1537-1545), so `coverage.skipped` equals status's repo-wide count. `scope=area`/`change` keep their scopes.\n- Expected knock-on moves, intended: when the verdict flips, `total_relation`, `coverage.complete` and the summary text that derive from staleness move with it; record which ones moved. Change-set contents and risk scoring do not change.\n- Golden-equality tests in summary.rs/impact.rs may fail until TRE-106: skip exactly those and list them in progress.",
         "steps": [
           "Read how status calls `check_freshness` and replicate the call shape in both handlers.",
           "Replace the changed_since-derived staleness.",
@@ -127,7 +128,7 @@
       },
       "status": "todo",
       "progress": [],
-      "updated_at": "2026-12-24T06:35:20Z"
+      "updated_at": "2026-12-24T06:54:34Z"
     },
     {
       "id": "TRE-106",
@@ -149,19 +150,19 @@
       ],
       "details": {
         "goal": "Goldens pin phase_1 behaviour with a reviewed, intent-only diff.",
-        "contract": "Same procedure as TRE-010 (capture to /tmp/sangkar-recapture, pointer diff, copy, prune absorbed amendment rows). Allowed moves only: trace `items` lose `file`, trace `unresolved` rows narrowed to the span and summary text, outline `qn`->`name`, search module rows collapsed with totals/next, summary/impact `read_status` stale fields and summary repo `coverage`, Python bucket names. Anything else stops the task with the pointer.",
+        "contract": "Same procedure as TRE-010 (capture to /tmp/sangkar-recapture, pointer diff, copy). Allowed moves only: trace `items` lose `file`, trace `unresolved` rows narrowed to the span and summary text, outline `qn`->`name`, search module rows collapsed with totals/next, summary/impact `read_status` stale fields with the `total_relation`, `coverage.complete` and summary text that derive from them, summary repo `coverage`, Python bucket names. Anything else stops the task with the pointer. Then run every sangkar-tools test file without skips: the tests TRE-101/103/104/105 skipped must pass (their normalizers already use `wire_value` from TRE-013/TRE-014).",
         "steps": [
           "Capture into /tmp/sangkar-recapture.",
           "Pointer-diff every golden; classify each move against the allowed list.",
           "Report anything unclassified and stop.",
-          "Copy files and prune absorbed amendment rows.",
-          "Run the task verification."
+          "Copy files.",
+          "Run the task verification, including the formerly skipped tests."
         ],
-        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nSANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-cli --test goldens   (exit 0, compared=60 matched=60)"
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nSANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-cli --test goldens   (exit 0, compared=60 matched=60)\nfor t in trace search expand summary impact status; do nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test $t || exit 1; done"
       },
       "status": "todo",
       "progress": [],
-      "updated_at": "2026-12-24T06:35:52Z"
+      "updated_at": "2026-12-24T06:54:34Z"
     },
     {
       "id": "TRE-107",
@@ -174,7 +175,8 @@
         "TRE-103",
         "TRE-104",
         "TRE-105",
-        "TRE-106"
+        "TRE-106",
+        "TRE-108"
       ],
       "files": [
         ".agents/prompts/test-map.md"
@@ -188,12 +190,38 @@
           "Live probes listed in the contract.",
           "Diff-review phase_1 against plan.constraint_invariant.md; record results."
         ],
-        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo fmt --manifest-path rust/Cargo.toml --all --check\nnice -n 10 cargo clippy --manifest-path rust/Cargo.toml -j 2 --workspace --all-targets -- -D warnings\nfor c in core store domain tools index telemetry daemon cli boundary; do nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-$c || break; done\nSANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test goldens\nnpm --prefix webui test   (all exit 0)"
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nset -e   # every line below runs separately and must exit 0\nnice -n 10 cargo fmt --manifest-path rust/Cargo.toml --all --check\nnice -n 10 cargo clippy --manifest-path rust/Cargo.toml -j 2 --workspace --all-targets -- -D warnings\nfor c in core store domain tools index telemetry daemon cli boundary; do nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-$c || exit 1; done\nSANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-cli --test goldens\nnpm --prefix webui test"
       },
       "status": "todo",
       "progress": [],
-      "updated_at": "2026-12-24T06:36:35Z"
+      "updated_at": "2026-12-24T06:54:34Z"
+    },
+    {
+      "id": "TRE-108",
+      "title": "Spec the phase_1 tool changes in TOOLS-SPEC",
+      "agent": "implement",
+      "size": "S",
+      "pre_request": [
+        "TRE-106"
+      ],
+      "files": [
+        "docs/my-product/TOOLS-SPEC.md"
+      ],
+      "details": {
+        "goal": "The design record describes phase_1's tool behaviour in the same squash-merge as its code.",
+        "contract": "TOOLS-SPEC.md only: §3 trace items `{id, qn, kind, line, hop}` without `file`, `payload.unresolved` scoped to the symbol span while census/totals stay file-wide; expand outline (:1150-1158) member `name` and that `{name, path}` resolves back; search (:506-507) one row per Python file (module kind kept); §4 summary/impact staleness from the same freshness check as status, summary repo coverage repository-wide; `builtin_stdlib` covers Python stdlib receivers. Update the example payloads these touch, matching the recaptured goldens. No code.",
+        "steps": [
+          "Read the trace, search, expand, summary and impact sections.",
+          "Edit each rule.",
+          "Align examples with the TRE-106 goldens.",
+          "Run the task verification."
+        ],
+        "verify": "grep -n 'builtin_stdlib' docs/my-product/TOOLS-SPEC.md   (mentions Python)\ngrep -c '\"file\"' docs/my-product/TOOLS-SPEC.md   (no trace item example carries file; spot-check §3)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:54:34Z"
     }
   ],
-  "updated_at": "2026-12-24T06:36:35Z"
+  "updated_at": "2026-12-24T06:54:34Z"
 }

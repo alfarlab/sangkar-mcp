@@ -1,7 +1,7 @@
 {
   "title": "Sangkar tool response efficiency and Python recall",
   "created-at": "24-12-2026 06:24",
-  "updated-at": "24-12-2026 06:40",
+  "updated-at": "24-12-2026 06:56",
   "base-commit": "8b1cceb5131de15ccd864d435518ed6378add79c",
   "files": {
     "plan.objective.md": "plan.objective.md",
@@ -14,6 +14,7 @@
   },
   "change-log": {
     "24-12-2026 06:24": "created",
-    "24-12-2026 06:40": "Documented seven measured findings, design and constraints; indexed three phases and their 24 execution and verification tasks"
+    "24-12-2026 06:40": "Documented seven measured findings, design and constraints; indexed three phases and their 24 execution and verification tasks",
+    "24-12-2026 06:56": "Applied the plan audit: shared wire_value projection, four-stage trim order with per-slot drops, golden-test skip and recapture order (TRE-012/013/014), phase docs (TRE-108), webui item path and health text (TRE-207), NULL reachable_count, per-target gates; 29 tasks"
   }
 }
