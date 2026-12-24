@@ -1,0 +1,199 @@
+{
+  "phase": "phase_1",
+  "title": "Tool fixes: trace, search, expand, buckets, freshness",
+  "tasks": [
+    {
+      "id": "TRE-101",
+      "title": "trace: span-scoped unresolved list, items without file",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-tools/src/trace/handler.rs",
+        "rust/crates/sangkar-tools/tests/trace.rs"
+      ],
+      "details": {
+        "goal": "`trace X` lists only unresolved sites inside X, and its rows stop repeating the path.",
+        "contract": "- `unresolved_of` (:758) keeps rows with `node.start_line <= row.line <= node.end_line` for the listed `payload.unresolved`; when the node has no span (file node) keep all. `coverage.unresolved_edges`, `unresolved_census`, `totals.*` and the `total_relation` rule keep the file-wide scope (never upgrade `eq`).\n- `summary` text counts the listed rows and names the file-wide total when they differ (e.g. `2 unresolved call sites in X (23 in file)`).\n- `items` rows (:166-172, :488-495) become `{id, qn, kind, line, hop}`; `file` dropped. TraceNode keeps `file` internally if other code needs it.\n- Error, ambiguous and not_found shapes unchanged.",
+        "steps": [
+          "Read the item column list, `unresolved_of` and the summary builder.",
+          "Filter listed unresolved rows by span; adjust summary wording.",
+          "Drop `file` from item rows.",
+          "Add trace.rs cases: a method spanning lines 10-14 in a file with unresolved sites at 3, 12, 40 lists only 12 while census counts 3; item rows have no `file` key.",
+          "Run the task verification."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test trace   (exit 0)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:35:20Z"
+    },
+    {
+      "id": "TRE-102",
+      "title": "Bucket Python stdlib receivers as builtin_stdlib",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-domain/src/unresolved.rs",
+        "rust/crates/sangkar-domain/tests/unresolved.rs"
+      ],
+      "details": {
+        "goal": "`re.compile`, `json.loads`, `os.path.join` stop inflating `receiver_type_unknown` on Python graphs.",
+        "contract": "Add `PYTHON_STDLIB_MODULES: [&str; N]` (CPython 3.12 `sys.stdlib_module_names`, sorted, binary-searched; ponytail: comment naming the Python version and upgrade path). In `bucket_of` (:248-279), when the ref's file ends with `.py` or `.pyi` and the receiver root (text before the first `.` of `raw_target`) is in the list, return `builtin_stdlib`. JS/TS classification unchanged; order: existing builtin checks first, then this.",
+        "steps": [
+          "Read `bucket_of`, `BUILTIN_RECEIVERS` and how the file path reaches it (`UnresolvedRef.file`).",
+          "Add the list and the Python branch.",
+          "Add unresolved.rs cases: `re.compile` in a.py is builtin_stdlib; `re.compile` in a.ts is unchanged; `requests.get` in a.py is unchanged; `os.path.join` in a.py is builtin_stdlib.",
+          "Run the task verification."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-domain --test unresolved   (exit 0)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:35:20Z"
+    },
+    {
+      "id": "TRE-103",
+      "title": "search: collapse Python module/file duplicates",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-tools/src/search/handler.rs",
+        "rust/crates/sangkar-tools/tests/search.rs"
+      ],
+      "details": {
+        "goal": "A Python file appears once in search results, freeing a row for a real hit.",
+        "contract": "In search/handler.rs after filtering and before the page slice (:735-748): drop a `module` hit when a `file` hit with the same `file` and `lines` exists in the filtered set; the surviving `file` row takes the better (lower) rank. `totals` count the collapsed set. `kind=module` and `kind=file` queries are unaffected. Cursor positions index the collapsed list.",
+        "steps": [
+          "Read the filter/slice block and SearchResult (:137-156).",
+          "Add the collapse as a private fn.",
+          "Add search.rs cases: Python file with module node returns one row; `kind=module` still returns the module; pagination over a collapsed set has no gaps or repeats.",
+          "Run the task verification."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test search   (exit 0)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:35:20Z"
+    },
+    {
+      "id": "TRE-104",
+      "title": "expand outline: short member names accepted back",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-tools/src/expand/handler.rs",
+        "rust/crates/sangkar-tools/tests/expand.rs",
+        "rust/crates/sangkar-domain/src/resolve.rs",
+        "rust/crates/sangkar-domain/tests/resolve_neighbors.rs"
+      ],
+      "details": {
+        "goal": "An outline stops repeating the file path in every member, and the short name it shows works as the next call's target.",
+        "contract": "OutlineMember (~:297-350) rows carry `name` = the `qn` after the first `::` instead of `qn`; the outline header keeps `path`. `expand target=<name> path=<file>` and `trace query=<name> path=<file>` resolve to that member through `sangkar_domain::resolve::resolve` with `ResolveOptions { path }`. Change resolve.rs only if a dotted member name (`Class.method`) under a path filter does not already resolve `ok`; never change step scores or order.",
+        "steps": [
+          "Check whether resolve already answers `ok` for `Class.method` + path; record the result.",
+          "Switch outline members to `name`.",
+          "Fix resolve.rs only if the check failed, with a resolve_neighbors.rs case.",
+          "Add expand.rs cases: outline rows have `name` not `qn`; feeding a member name plus path back to expand returns that member.",
+          "Run the task verification."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test expand   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-domain --test resolve_neighbors   (exit 0)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:35:20Z"
+    },
+    {
+      "id": "TRE-105",
+      "title": "One freshness verdict for summary and impact",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-tools/src/summary/handler.rs",
+        "rust/crates/sangkar-tools/src/impact/handler.rs",
+        "rust/crates/sangkar-tools/tests/summary.rs",
+        "rust/crates/sangkar-tools/tests/impact.rs"
+      ],
+      "details": {
+        "goal": "`status`, `summary` and `impact` agree on `stale` and on repo-wide `skipped` for the same generation.",
+        "contract": "- summary (:1497-1504) and impact (:753-760): `read_status.stale`/`stale_reason`/`stale_checked_at` and the 'N files changed since index' text come from `sangkar_domain::freshness::check_freshness` (same options `status` passes). `changed_since` stays the source of the change set only.\n- summary `scope=repo` builds coverage with the repository-wide scope (no top-level prefix list, :1537-1545), so `coverage.skipped` equals status's repo-wide count. `scope=area`/`change` keep their scopes.\n- No change to change-set contents, risk scoring or totals.",
+        "steps": [
+          "Read how status calls `check_freshness` and replicate the call shape in both handlers.",
+          "Replace the changed_since-derived staleness.",
+          "Fix summary repo-scope coverage scope.",
+          "Add tests: uncommitted-but-indexed file (bytes match `file.sha256`, git dirty) gives `stale: false` in summary and impact; a file edited after indexing gives `stale: true, stale_reason: files_changed` in both; summary repo `skipped` == status `skipped` on the same fixture.",
+          "Run the task verification."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test summary --test impact --test status   (exit 0)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:35:20Z"
+    },
+    {
+      "id": "TRE-106",
+      "title": "Recapture goldens for the phase_1 tool changes",
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "TRE-101",
+        "TRE-102",
+        "TRE-103",
+        "TRE-104",
+        "TRE-105"
+      ],
+      "files": [
+        "rust/tests/golden/polyglot/*.json",
+        "rust/tests/golden/broken/*.json",
+        "rust/tests/golden/empty/*.json",
+        "rust/tests/golden/amendments.json"
+      ],
+      "details": {
+        "goal": "Goldens pin phase_1 behaviour with a reviewed, intent-only diff.",
+        "contract": "Same procedure as TRE-010 (capture to /tmp/sangkar-recapture, pointer diff, copy, prune absorbed amendment rows). Allowed moves only: trace `items` lose `file`, trace `unresolved` rows narrowed to the span and summary text, outline `qn`->`name`, search module rows collapsed with totals/next, summary/impact `read_status` stale fields and summary repo `coverage`, Python bucket names. Anything else stops the task with the pointer.",
+        "steps": [
+          "Capture into /tmp/sangkar-recapture.",
+          "Pointer-diff every golden; classify each move against the allowed list.",
+          "Report anything unclassified and stop.",
+          "Copy files and prune absorbed amendment rows.",
+          "Run the task verification."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nSANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-cli --test goldens   (exit 0, compared=60 matched=60)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:35:52Z"
+    },
+    {
+      "id": "TRE-107",
+      "title": "Phase 1 gate",
+      "agent": "verify",
+      "size": "S",
+      "pre_request": [
+        "TRE-101",
+        "TRE-102",
+        "TRE-103",
+        "TRE-104",
+        "TRE-105",
+        "TRE-106"
+      ],
+      "files": [
+        ".agents/prompts/test-map.md"
+      ],
+      "details": {
+        "goal": "Prove phase_1 meets the definition of done and that the seven findings' read-side half is fixed on a real tree.",
+        "contract": "Definition of done per crate (120 s per command). Read-only except test-map.md rows if a test file's responsibility changed. Live probe on a scratch index (`--data-dir /tmp/tre-gate1`) of a Python tree (cognesia-server if present, else the polyglot fixture): `trace` of a short method lists only in-span unresolved rows; `search` shows each Python file once; outline name round-trips; `status` and `summary` agree on `stale` and `skipped`. Record each result.",
+        "steps": [
+          "fmt, clippy -D warnings.",
+          "Per-crate tests, goldens replay, webui tests.",
+          "Live probes listed in the contract.",
+          "Diff-review phase_1 against plan.constraint_invariant.md; record results."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo fmt --manifest-path rust/Cargo.toml --all --check\nnice -n 10 cargo clippy --manifest-path rust/Cargo.toml -j 2 --workspace --all-targets -- -D warnings\nfor c in core store domain tools index telemetry daemon cli boundary; do nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-$c || break; done\nSANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test goldens\nnpm --prefix webui test   (all exit 0)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:36:35Z"
+    }
+  ],
+  "updated_at": "2026-12-24T06:36:35Z"
+}

@@ -1,0 +1,14 @@
+# Constraints and invariants
+
+- The six `sangkar-boundary` module rules hold: tools never name each other; `rusqlite` only in `sangkar-store`; no print macros or stdout outside tests; no `TODO(phase…` markers. `cargo test -p sangkar-boundary` must pass.
+- `total_relation: eq` is never upgraded by this plan. `coverage.unresolved_edges`, `unresolved_census` and the `eq` rule keep their current (file-wide for `trace`) scope; only *listed* rows are narrowed. `emit()`'s `eq`→`gte` downgrade stays.
+- No schema migration, no new crate dependency, no `Cargo.lock` change. `rust/crates/sangkar-store/migrations/` is not touched.
+- Goldens are never hand-edited. A deliberate wire change is pinned the way `debd270` did it: one recapture task per phase runs `SANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture SANGKAR_PARITY_CAPTURE_DIR=/tmp/sangkar-recapture cargo test … -p sangkar-cli --test goldens`, copies the scratch output over `rust/tests/golden/{polyglot,broken,empty}/`, and reviews `git diff` so every moved pointer is one this phase intends. Existing `amendments.json` rows that a recapture absorbs are deleted in the same task. Census moves use the existing `allowed_delta` in `rust/crates/sangkar-index/tests/census.rs`. Only the recapture task of a phase touches `rust/tests/golden/`.
+- Wire-only shaping lives in `rust/crates/sangkar-cli/src/render.rs` `project()` (the CLI/MCP projection). The typed `Envelope` used by budgeting, telemetry and the webui API keeps its keys.
+- Prepared statements only, through `Conn::prepared` (`rust/crates/sangkar-store/src/db.rs`); never build a query inside a loop.
+- `snake_case` on the wire. Comments explain why, never what. `cargo fmt` formats. Never weaken an assertion to pass a test; a changed contract changes its test and says so.
+- Docs move with behaviour: `TOOLS-SPEC.md`, `DESIGN.md`, `INSTRUCTIONS.md` change in phase_0 as the target contract; the branch is squash-merged so docs and code land on `main` together.
+- `rust/crates/sangkar-core/assets/INSTRUCTIONS.md` is pinned byte for byte by `rust/crates/sangkar-core/tests/instructions.rs` (`INSTRUCTIONS_BYTES`, `INSTRUCTIONS_CHARS`); any edit updates both constants.
+- Verification environment: local Linux, Rust 1.100.0 with rustfmt and clippy (`export PATH="$HOME/.cargo/bin:$PATH"`), Node >= 22.12 for `webui`. Every command runs from the repo root with `--manifest-path rust/Cargo.toml`. Tests publish their own temp SQLite fixtures; no live database, no daemon, no external service. Never index into this repo's `.sangkar/` (a daemon may watch it): measurements use `--data-dir /tmp/<dir>`.
+- Resource limits: run cargo with `nice -n 10` and `-j 2` or less; prefer `-p <crate> --test <file>` while iterating; the full workspace run belongs to closing tasks. Command timeout 120 s per call; split long runs.
+- Workers modify only files in their task's `files`. A worker needing another file stops and reports.

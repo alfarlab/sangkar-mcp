@@ -1,0 +1,175 @@
+{
+  "phase": "phase_2",
+  "title": "Python indexing: entry points and receiver typing",
+  "tasks": [
+    {
+      "id": "TRE-201",
+      "title": "Write is_entry and reachable_count for decorated Python handlers",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-index/src/persist/finalize.rs",
+        "rust/crates/sangkar-index/tests/persist_finalize.rs"
+      ],
+      "details": {
+        "goal": "`summary` and `impact` report real entry points and flows on FastAPI/Flask/Celery/Click code instead of 0.",
+        "contract": "In `finalize_generation` (finalize.rs, module comment :18-29 says these columns are not written): for function/method nodes in `.py` files whose `props.decorators` contains an entry whose callee last segment (text before `(`, after the last `.`) is in `ENTRY_DECORATORS = [\"get\",\"post\",\"put\",\"delete\",\"patch\",\"head\",\"options\",\"route\",\"api_route\",\"websocket\",\"task\",\"shared_task\",\"command\"]`, set `is_entry = 1` and `reachable_count` = distinct nodes reachable over `calls` edges (iterative BFS, visited set, entry excluded). Every other node: `is_entry = 0`, `reachable_count = 0`. Prepared statements via `Conn::prepared`, one pass, inside the existing finalize transaction. `ponytail:` comment: name-only match, upgrade = check the decorator's import resolves to a framework. Update the module comment.",
+        "steps": [
+          "Read finalize.rs, the decorators prop format (extract/mod.rs:110-137) and ENTRY_POINTS_SQL (sangkar-store reader.rs:386-392).",
+          "Add the decorator matcher and BFS.",
+          "Write both columns with prepared statements.",
+          "Add persist_finalize.rs cases: `@router.get(\"/x\")` handler calling a->b gives is_entry 1, reachable_count 2; `@cache.get` on a .ts file is ignored; a cycle a->b->a terminates; undecorated function stays 0.",
+          "Run the task verification."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-index --test persist_finalize   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-index --test census   (exit 0; polyglot has no decorated Python, census unchanged)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:35:52Z"
+    },
+    {
+      "id": "TRE-202",
+      "title": "Extract Python receiver type facts",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-index/src/extract/sites.rs",
+        "rust/crates/sangkar-index/src/extract/mod.rs",
+        "rust/crates/sangkar-index/tests/extract_sites.rs"
+      ],
+      "details": {
+        "goal": "The extractor records which type a Python parameter or `self` attribute holds, so the resolver can bind `self.repo.save()` and `svc.run()`.",
+        "contract": "In memory only, no schema change. Per Python function: `param name -> type name` from annotations (`def f(svc: Service)`). Per Python class: `attr -> type name` from `self.attr: T = ...`, `self.attr = T(...)` inside methods, and class-level `attr: T`. Type name = bare or dotted identifier; unwrap `Optional[T]`, `T | None`, `\"T\"` string annotations; anything else (generics, unions of two types, subscripts) is not recorded. Facts travel on the existing per-file extraction output (add one field to the struct extract/mod.rs returns). Non-Python languages produce empty facts.",
+        "steps": [
+          "Read sites.rs:111-165, declare.rs signature_of (:351) and the per-file output struct in mod.rs.",
+          "Add the facts field and the tree-sitter-python walk for parameters and assignments.",
+          "Implement the unwrap rules.",
+          "Add extract_sites.rs cases for each recorded form and for each rejected form (`list[T]`, `A | B`).",
+          "Run the task verification."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-index --test extract_sites --test extract_declare   (exit 0)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:35:52Z"
+    },
+    {
+      "id": "TRE-203",
+      "title": "Resolver binds receivers through Python type facts",
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "TRE-202"
+      ],
+      "files": [
+        "rust/crates/sangkar-index/src/resolve.rs",
+        "rust/crates/sangkar-index/tests/resolve.rs"
+      ],
+      "details": {
+        "goal": "Python method calls through typed parameters and `self` attributes become edges instead of `receiver_type_unknown` rows.",
+        "contract": "`receiver_scope` (:604-640) / `receiver_class` (:691-710): when the receiver is `self.attr` (Python), look up the enclosing class's attr fact; when it is a bare name, look up the enclosing function's param fact. The fact's type name resolves through the existing class lookup (same file, then imports); the method binds on that class or its bases as `self` receivers already do. Binding tier stays the inferred tier the resolver uses for receiver binds; an unresolvable type name leaves the site unresolved exactly as today. Never bind across an ambiguous class name.",
+        "steps": [
+          "Read bind_call (:539-588) and both receiver helpers.",
+          "Thread the facts from the file's extraction output into the helpers.",
+          "Add the two lookups.",
+          "Add resolve.rs cases: `def f(svc: Service): svc.run()` binds to Service.run; `self.repo.save()` with `self.repo = Repo()` binds to Repo.save; two classes named Repo stay unresolved/ambiguous; unannotated param stays unresolved.",
+          "Run the task verification."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-index --test resolve   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-index --test census   (exit 0 or a reported delta within allowed_delta)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:35:52Z"
+    },
+    {
+      "id": "TRE-204",
+      "title": "Re-pin census and goldens moved by Python resolution",
+      "agent": "implement",
+      "size": "S",
+      "pre_request": [
+        "TRE-201",
+        "TRE-203"
+      ],
+      "files": [
+        "rust/crates/sangkar-index/tests/census.rs",
+        "rust/tests/golden/polyglot/*.json",
+        "rust/tests/golden/amendments.json"
+      ],
+      "details": {
+        "goal": "Any polyglot census or golden move caused by new Python edges is pinned and explained, or proven absent.",
+        "contract": "Run census and goldens. If both pass, change nothing and record 'no move'. If `polyglot` census moves, record it with the existing `allowed_delta` mechanism (census.rs:404-475) naming the new edge rows; if goldens move, recapture polyglot only via the TRE-010 procedure, allowed moves = edge counts, unresolved counts/buckets, trace callers/callees of `shapes.py` symbols. Anything else stops the task.",
+        "steps": [
+          "Run census and goldens; record results.",
+          "If moved, pointer-diff and classify each move.",
+          "Pin with allowed_delta and/or polyglot recapture.",
+          "Run the task verification."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-index --test census   (exit 0)\nSANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-cli --test goldens   (exit 0)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:36:35Z"
+    },
+    {
+      "id": "TRE-205",
+      "title": "Measure Python recall and update the gaps record",
+      "agent": "implement",
+      "size": "S",
+      "pre_request": [
+        "TRE-201",
+        "TRE-203"
+      ],
+      "files": [
+        ".agents/prompts/gaps-n-future-works.md",
+        "docs/my-product/DESIGN.md"
+      ],
+      "details": {
+        "goal": "The gaps record carries measured, not assumed, binding-recall and entry-point numbers after phase_2.",
+        "contract": "Build the debug binary; index a Python tree into a scratch dir (`sangkar index --repo-root <tree> --data-dir /tmp/tre-measure`; prefer /home/aldi-rudexylo/Documents/Works/rudexylo/cognesia-server, read-only). Record edges, unresolved total, `receiver_type_unknown`, `builtin_stdlib`, entry points, flows — before (plan.approach.md Current state: 69 121 edges, 66 066 unresolved, 30 648 receiver_type_unknown, 0 entry points) and after. Update gaps-n-future-works.md binding-recall rows (:29-40, :61-66, :160-169) with the new numbers and the remaining gap; adjust DESIGN.md acceptance text only if TRE-008's wording disagrees with the measurement. Never index into a repo's own `.sangkar/`.",
+        "steps": [
+          "Build the binary (`cargo build -p sangkar-cli -j 2`).",
+          "Index the tree into /tmp/tre-measure; run status and summary scope=repo.",
+          "Compare against the before numbers.",
+          "Edit the gaps doc rows; DESIGN.md only if needed.",
+          "Run the task verification."
+        ],
+        "verify": "grep -n 'receiver_type_unknown' .agents/prompts/gaps-n-future-works.md   (shows the new measured value and date)\ngit -C /home/aldi-rudexylo/Documents/Works/rudexylo/cognesia-server status --porcelain .sangkar   (empty: target repo untouched)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:36:35Z"
+    },
+    {
+      "id": "TRE-206",
+      "title": "Phase 2 gate and plan acceptance",
+      "agent": "verify",
+      "size": "S",
+      "pre_request": [
+        "TRE-201",
+        "TRE-202",
+        "TRE-203",
+        "TRE-204",
+        "TRE-205"
+      ],
+      "files": [
+        ".agents/prompts/test-map.md",
+        ".agents/prompts/project-layout.md"
+      ],
+      "details": {
+        "goal": "Prove the whole plan meets plan.objective.md 'Done when'.",
+        "contract": "Full definition of done per crate (120 s per command). Read-only except test-map.md / project-layout.md lines if a module gained a responsibility (type facts in extract, entry points in finalize). Check every objective item 1-7 against a live probe or a named test and record the evidence per item.",
+        "steps": [
+          "fmt, clippy -D warnings.",
+          "Per-crate tests, goldens replay, webui tests.",
+          "Walk objective items 1-7 and record evidence.",
+          "Update the two prompt files only where stale."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo fmt --manifest-path rust/Cargo.toml --all --check\nnice -n 10 cargo clippy --manifest-path rust/Cargo.toml -j 2 --workspace --all-targets -- -D warnings\nfor c in core store domain tools index telemetry daemon cli boundary; do nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-$c || break; done\nSANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test goldens\nnpm --prefix webui test   (all exit 0)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:36:35Z"
+    }
+  ],
+  "updated_at": "2026-12-24T06:36:35Z"
+}

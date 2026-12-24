@@ -1,0 +1,310 @@
+{
+  "phase": "phase_0",
+  "title": "Contracts: envelope, cursor, grouping, trim order, docs",
+  "tasks": [
+    {
+      "id": "TRE-001",
+      "title": "Wire projection omits empty envelope keys",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-cli/src/render.rs",
+        "rust/crates/sangkar-cli/tests/args_render.rs"
+      ],
+      "details": {
+        "goal": "CLI JSON, CLI TOON and MCP text stop writing null or empty envelope keys an agent has to read past.",
+        "contract": "In `project()` (rust/crates/sangkar-cli/src/render.rs:40), after the existing `read_status.decisive` / `next_tools` removal:\n- remove top-level `truncation_reason`, `next`, `payload` when the value is JSON null;\n- remove `coverage.not_indexed` when it is an empty array (only when `coverage` is an object; the `index` tool's `coverage: null` stays).\nAbsent means null/empty. Key order of the remaining keys is preserved (indexmap `shift_remove`).\nDo not touch the typed `Envelope` in sangkar-core, `emit()` budgeting, telemetry or `rust/crates/sangkar-cli/src/webui/`.\n`error` envelopes keep `error`; `status`, `summary`, `read_status`, `coverage`, `totals`, `truncated` are always written.",
+        "steps": [
+          "Read `project()` and the module comment; extend the projection with the four removals.",
+          "Update the module comment's list of withdrawn keys (why: absent == null on the wire).",
+          "Add args_render.rs cases: ok envelope with null next/truncation_reason/payload and empty not_indexed renders none of them in JSON and TOON; a truncated envelope keeps `truncation_reason` and `next`; `index` keeps `coverage: null`.",
+          "Run the task verification."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-cli --test args_render   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-cli --test mcp_surface   (exit 0; report any assertion that pinned a null key instead of editing it)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:33:55Z"
+    },
+    {
+      "id": "TRE-002",
+      "title": "Group not_indexed rows per directory",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-core/src/envelope.rs",
+        "rust/crates/sangkar-domain/src/coverage.rs",
+        "rust/crates/sangkar-domain/tests/coverage_risk.rs"
+      ],
+      "details": {
+        "goal": "`coverage.not_indexed` lists one row per noisy directory instead of one per file, so 35 `.ppm/*` skips cost one row.",
+        "contract": "envelope.rs `NotIndexedEntry` gains `#[serde(default = \"one\", skip_serializing_if = \"is_one\")] pub count: u32`; `NotIndexedEntry::new(path, reason)` keeps its signature and sets count 1; add `NotIndexedEntry::group(dir: impl Into<String>, reason, count: u32)`.\ncoverage.rs `assemble` (:183-236): after rows are selected, group by (first path segment below the matching scope prefix, reason). Scope prefix = the `CoverageScope.paths` entry the row lives under, or \"\" for repo-wide. Key with >= `pub const NOT_INDEXED_GROUP_MIN: usize = 3` rows becomes one row `path = prefix + segment + \"/\"`, `count = n`; keys below the threshold, and rows that sit directly in the prefix (no further `/`), keep file rows. Output order: by path, deterministic. `skipped` count unchanged. A scope path that names a file is never grouped.",
+        "steps": [
+          "Add `count`, its serde helpers and `group()` to NotIndexedEntry; confirm `cargo check -p sangkar-core`.",
+          "Implement grouping in `assemble` as a private fn with the const.",
+          "Add coverage_risk.rs cases: 35 rows under `.ppm/a/..`, `.ppm/b/..` repo-wide give one `.ppm/` row count 35; two rows in one dir stay two file rows; scoped `paths=[\"src\"]` groups at `src/gen/`; mixed reasons in one dir form separate groups; `skipped` unchanged.",
+          "Run existing coverage_risk/status/expand tests; their 1-2 row cases must stay byte-identical.",
+          "Run the task verification."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-core   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-domain --test coverage_risk   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test status --test expand   (exit 0)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:33:55Z"
+    },
+    {
+      "id": "TRE-003",
+      "title": "Trim coverage before payload; never empty a slot first",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-core/src/budget.rs",
+        "rust/crates/sangkar-core/tests/envelope_budget.rs"
+      ],
+      "details": {
+        "goal": "Under budget pressure the envelope's explanation shrinks before the answer, and no payload list is emptied while a sibling still has spare rows.",
+        "contract": "`trim_once` (rust/crates/sangkar-core/src/budget.rs:282-341):\n1. Trim `coverage.not_indexed` first via the existing `trim_coverage_tail(items, remaining, pinned)`; pinned rows stay.\n2. Then payload slots, still ranked by bytes. Phase A: tail-drop each slot down to 1 row max. Phase B (only if still over): drop the last row of slots in ranked order.\n`DropPlan` counts, `truncation_reason`, `next` cursor positions and `emit()`'s `eq`->`gte` downgrade semantics unchanged. No new public API.",
+        "steps": [
+          "Read `trim_once`, `plan_tail_drop`, `trim_coverage_tail` and the two existing tests at envelope_budget.rs:436 and :478.",
+          "Reorder to coverage-first; split slot trimming into the two phases.",
+          "Update the existing order assertions to the new contract and say so in the test comment.",
+          "Add a case: three slots (one large, two of 3 rows) plus 30 not_indexed rows over budget; expect not_indexed trimmed first and each small slot keeps >= 1 row.",
+          "Run the task verification."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-core --test envelope_budget   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test summary --test status   (exit 0; report failures pinning the old order)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:33:55Z"
+    },
+    {
+      "id": "TRE-004",
+      "title": "Compact cursor: repo digest and shared args digest",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-core/src/cursor.rs",
+        "rust/crates/sangkar-core/tests/cursor_interop.rs",
+        "rust/tests/vectors/cursor_vectors.json"
+      ],
+      "details": {
+        "goal": "A `next` token drops from ~300 to ~100 characters without weakening what it binds.",
+        "contract": "cursor.rs:\n- `pub fn args_digest(canonical: &str) -> String` = first 16 lowercase hex chars of sha256(canonical). Handlers adopt it in TRE-005/TRE-006.\n- `Cursor` stores the bound repo as `repo_digest(path)` = first 16 hex chars of sha256(path string); `\"\"` stays `\"\"` for the unbound facade. The body's `repo` value is that digest, so `sign` and `verify` compare digests; the constructor signature does not change.\n- HMAC tag algorithm, body key names (`generation`,`tool`,`argsHash`,`position`,`repo`), base64url encoding and every error code unchanged.\nVectors: unbound vectors stay byte-identical; bound-repo vectors get their `repo` field and `token` regenerated from the Rust signer. Document in the test's module comment that the TypeScript script is retired and how the bound vectors were regenerated (a `#[ignore]`d printer test or equivalent, no new script).",
+        "steps": [
+          "Read cursor.rs (CursorPayload :64-75, Cursor :121-126, sign/verify, repo check :183-212) and cursor_interop.rs.",
+          "Add `args_digest` and the repo digest; update doc comments on `args_hash` (shape is now uniform).",
+          "Regenerate the bound vectors; keep unbound vectors unchanged and assert that in the test.",
+          "Add a unit test: a token minted for repo A refuses under repo B; a token for an identical path verifies; token length for a realistic payload < 140 chars.",
+          "Run the task verification."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-core --test cursor_interop   (exit 0)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-core --lib   (exit 0)\ngit diff --stat rust/tests/vectors/cursor_vectors.json   (only bound-repo vectors changed)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:34:20Z"
+    },
+    {
+      "id": "TRE-005",
+      "title": "Adopt args_digest in status, summary, trace",
+      "agent": "implement",
+      "size": "S",
+      "pre_request": [
+        "TRE-004"
+      ],
+      "files": [
+        "rust/crates/sangkar-tools/src/status/handler.rs",
+        "rust/crates/sangkar-tools/src/summary/handler.rs",
+        "rust/crates/sangkar-tools/src/trace/handler.rs"
+      ],
+      "details": {
+        "goal": "Three handlers mint 16-hex argument digests instead of `sha256:`+64 hex.",
+        "contract": "Each `args_hash_of` (status :494, summary :679 and :698, trace :367) keeps building the same canonical argument string and returns `sangkar_core::cursor::args_digest(&canonical)`. Arguments that enter the canonical string do not change, so cursor binding semantics are identical. No other code in these files changes.",
+        "steps": [
+          "Replace the digest computation in each `args_hash_of`.",
+          "Remove any now-unused sha2/hex imports.",
+          "Run the task verification; a test pinning the old `sha256:` prefix is reported, not deleted."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test status --test summary --test trace   (exit 0)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:34:20Z"
+    },
+    {
+      "id": "TRE-006",
+      "title": "Adopt args_digest in search, impact, expand",
+      "agent": "implement",
+      "size": "S",
+      "pre_request": [
+        "TRE-004"
+      ],
+      "files": [
+        "rust/crates/sangkar-tools/src/search/handler.rs",
+        "rust/crates/sangkar-tools/src/impact/handler.rs",
+        "rust/crates/sangkar-tools/src/expand/handler.rs"
+      ],
+      "details": {
+        "goal": "The remaining three handlers mint the same 16-hex digest, so every tool's cursor has one shape.",
+        "contract": "`args_hash_of` in search (:296, :311), impact (:404), expand (:720) returns `sangkar_core::cursor::args_digest(&canonical)` over the unchanged canonical string. No other code changes.",
+        "steps": [
+          "Replace the digest computation in each `args_hash_of`.",
+          "Remove unused imports.",
+          "Run the task verification."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test search --test impact --test expand   (exit 0)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:34:20Z"
+    },
+    {
+      "id": "TRE-007",
+      "title": "Webui counts skips from coverage.skipped",
+      "agent": "implement",
+      "size": "S",
+      "pre_request": [
+        "TRE-002"
+      ],
+      "files": [
+        "webui/src/pages/sangkar/helper.ts",
+        "webui/tests/graph-payload.test.js"
+      ],
+      "details": {
+        "goal": "The dashboard's incomplete-coverage note stays right once `not_indexed` rows are grouped.",
+        "contract": "helper.ts:465-468: the note's not-indexed number reads `coverage.skipped ?? coverage.not_indexed?.reduce((n, row) => n + (row.count ?? 1), 0) ?? 0`. No other UI change.",
+        "steps": [
+          "Update the note computation.",
+          "Export nothing new unless the test needs the function that is already exported (`graphState`).",
+          "Add a node:test case: a grouped row `{path: '.ppm/', reason: 'size_limit', count: 35}` with `skipped: 35` yields '35 not indexed'.",
+          "Run the task verification."
+        ],
+        "verify": "npm --prefix webui test   (exit 0)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:34:20Z"
+    },
+    {
+      "id": "TRE-008",
+      "title": "Spec the target contract in TOOLS-SPEC and DESIGN",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "docs/my-product/TOOLS-SPEC.md",
+        "docs/my-product/DESIGN.md"
+      ],
+      "details": {
+        "goal": "The design record describes every behaviour this plan ships before the code lands (squash-merged together).",
+        "contract": "TOOLS-SPEC.md:\n- §1.1 envelope (:141-216): `truncation_reason`, `next`, `payload` absent when null and `coverage.not_indexed` absent when empty on the CLI/MCP wire; grouped rows `{path: \"<dir>/\", reason, count}` with `NOT_INDEXED_GROUP_MIN = 3`; trim order coverage-first and the one-row-per-slot floor.\n- cursor (:110-117): 16-hex args digest for every tool; body `repo` is a 16-hex path digest.\n- §3 trace: `unresolved` lists only sites inside the symbol's line span (census/coverage stay file-wide); `items` rows are `{id, qn, kind, line, hop}` (path = `qn` before `::`); Python stdlib receivers bucket as `builtin_stdlib`.\n- expand outline: members carry `name`; `expand target=<name> path=<file>` resolves.\n- search: a Python `module` hit sharing `file`+`lines` with a `file` hit is collapsed into it.\n- §4 summary and impact: `read_status` comes from the same freshness check as `status`; summary repo-scope `coverage` is repository-wide.\n- Update every example output touched above (remove null keys, shorten cursor, trace items).\nDESIGN.md: one paragraph each in the absence/freshness and acceptance sections: single freshness verdict across tools; Python decorator entry points (`get post put delete patch head options route api_route websocket task shared_task command`) and annotation/self-attribute receiver typing as phase_2 behaviour.\nNo other doc changes; no code.",
+        "steps": [
+          "Read the listed TOOLS-SPEC sections and DESIGN's freshness/acceptance sections.",
+          "Edit §1.1 and cursor text, then per-tool sections.",
+          "Fix every example payload that the changes touch.",
+          "Edit DESIGN.md paragraphs.",
+          "Run the task verification."
+        ],
+        "verify": "grep -n '\"truncation_reason\":null\\|\"next\":null' docs/my-product/TOOLS-SPEC.md   (no hits in examples of ok, untruncated answers)\ngrep -n 'NOT_INDEXED_GROUP_MIN\\|builtin_stdlib\\|check_freshness\\|api_route' docs/my-product/TOOLS-SPEC.md docs/my-product/DESIGN.md   (each term present)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:34:49Z"
+    },
+    {
+      "id": "TRE-009",
+      "title": "Update agent instructions and their byte pin",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-core/assets/INSTRUCTIONS.md",
+        "rust/crates/sangkar-core/tests/instructions.rs"
+      ],
+      "details": {
+        "goal": "The embedded guide tells agents that missing `next`/`truncation_reason`/`payload` mean null and that `not_indexed` rows may be directories.",
+        "contract": "INSTRUCTIONS.md:9-10 (the envelope-keys sentence) states: keys absent on the wire mean null or empty; a `not_indexed` row ending in `/` is a directory with `count` files — ask `status paths=[dir]` for the list. Net growth <= 250 bytes. `INSTRUCTIONS_BYTES` and `INSTRUCTIONS_CHARS` in instructions.rs updated to the new measured values; no other assertion changes. AGENTS.md's quoted size (6 971) is updated by TRE-011's doc check if it changes — report the new numbers.",
+        "steps": [
+          "Edit the sentence.",
+          "Measure: `wc -c` and a char count (`python3 -c \"print(len(open(p,encoding='utf-8').read()))\"`).",
+          "Update both constants.",
+          "Run the task verification and report the new byte/char counts."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-core --test instructions   (exit 0)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:34:49Z"
+    },
+    {
+      "id": "TRE-010",
+      "title": "Recapture goldens for the phase_0 wire contract",
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "TRE-001",
+        "TRE-002",
+        "TRE-003",
+        "TRE-005",
+        "TRE-006"
+      ],
+      "files": [
+        "rust/tests/golden/polyglot/*.json",
+        "rust/tests/golden/broken/*.json",
+        "rust/tests/golden/empty/*.json",
+        "rust/tests/golden/amendments.json",
+        "rust/crates/sangkar-tools/tests/summary.rs"
+      ],
+      "details": {
+        "goal": "The 60 goldens pin the new wire bytes, and the diff proves only intended pointers moved.",
+        "contract": "Recapture exactly as debd270 did: `SANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture SANGKAR_PARITY_CAPTURE_DIR=/tmp/sangkar-recapture cargo test ... -p sangkar-cli --test goldens`, then copy scratch files over the three fixture dirs. Allowed moves only: removed null `truncation_reason`/`next`/`payload`, removed empty `coverage.not_indexed`, `next` token bytes, grouped not_indexed rows, trimmed-slot row choices caused by TRE-003. Any other moved pointer stops the task and is reported with the pointer. amendments.json rows the recapture absorbs are deleted; `sangkar-tools/tests/summary.rs` keeps working with the remaining rows (edit only if a deleted row's name is referenced). Never hand-edit stdout.",
+        "steps": [
+          "Run the capture into /tmp/sangkar-recapture (never into rust/tests).",
+          "Diff old vs new stdout per golden with a JSON-pointer diff (python3 inline) and list moved pointers.",
+          "Reject or report anything outside the allowed moves.",
+          "Copy files, prune absorbed amendment rows.",
+          "Run the task verification."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nSANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-cli --test goldens   (exit 0, compared=60 matched=60)\nnice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-tools --test summary   (exit 0)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:34:49Z"
+    },
+    {
+      "id": "TRE-011",
+      "title": "Phase 0 gate",
+      "agent": "verify",
+      "size": "S",
+      "pre_request": [
+        "TRE-001",
+        "TRE-002",
+        "TRE-003",
+        "TRE-004",
+        "TRE-005",
+        "TRE-006",
+        "TRE-007",
+        "TRE-008",
+        "TRE-009",
+        "TRE-010"
+      ],
+      "files": [
+        "AGENTS.md",
+        ".agents/prompts/test-map.md"
+      ],
+      "details": {
+        "goal": "Prove phase_0 meets the definition of done and that docs match the shipped contract.",
+        "contract": "Run the full definition of done per crate in sequence (120 s per command). Read-only except: AGENTS.md's INSTRUCTIONS size if TRE-009 changed it, test-map.md rows if a test file gained a new responsibility. Record per-command pass/fail. Measure on a scratch index (`--data-dir /tmp/tre-gate`) of this repo: `sangkar summary --scope repo` bytes before `payload` and a `next` token length; report both.",
+        "steps": [
+          "`cargo fmt --check` and `cargo clippy -D warnings` for the workspace.",
+          "`cargo test` per crate: core, store, domain, tools, index, telemetry, daemon, cli, boundary.",
+          "Goldens replay and `npm --prefix webui test`.",
+          "Diff-review the phase's changes against plan.constraint_invariant.md.",
+          "Update AGENTS.md / test-map.md only where stale; record measurements in task progress."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"\nnice -n 10 cargo fmt --manifest-path rust/Cargo.toml --all --check\nnice -n 10 cargo clippy --manifest-path rust/Cargo.toml -j 2 --workspace --all-targets -- -D warnings\nfor c in core store domain tools index telemetry daemon cli boundary; do nice -n 10 cargo test --manifest-path rust/Cargo.toml -j 2 -p sangkar-$c || break; done\nSANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test goldens\nnpm --prefix webui test   (all exit 0)"
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-24T06:34:49Z"
+    }
+  ],
+  "updated_at": "2026-12-24T06:34:49Z"
+}
