@@ -39,7 +39,7 @@ One GitHub Release per tag, holding three assets:
    asset names. Both installers match a line by exact file name and skip the other platform's.
 
 The version in those names is `rust/Cargo.toml`'s `[workspace.package] version`, which is
-`0.13.0-beta.3` today.
+`0.14.0-beta.1` today.
 
 **The workflow does the whole build, in four jobs.** `meta` runs on `ubuntu-22.04` and reads that
 version, refusing a tag that disagrees with it. `linux-x64` (`ubuntu-22.04`, `GLIBC_FLOOR: 2.35`) runs

@@ -113,7 +113,7 @@ schtasks /Query /TN Sangkar
 sangkar daemon status
 ```
 
-`0.13.0-beta.3` is the version this tag ships: it lives in `rust/Cargo.toml` under
+`0.14.0-beta.1` is the version this tag ships: it lives in `rust/Cargo.toml` under
 `[workspace.package]`, and the binary reports it during MCP initialization. Pin a release through the
 installer's version flag — `--version`, or `-Version` on Windows; the CLI has no flag that prints a
 version.
@@ -300,8 +300,17 @@ event. The text part of a `tools/call` result is the same envelope the CLI print
 | `index` | Force a full or fast re-index, or repair a graph the daemon could not fix. Not for normal use. |
 
 Every answer has the same shape — `status`, `summary`, `read_status`, `coverage`, `totals`, `truncated`,
-`truncation_reason`, `next`, then the tool's `payload`. `index` has `coverage: null`; find run counts in
-`payload.files` and use `status` for graph coverage.
+`truncation_reason`, `next`, then the tool's `payload` — though `truncation_reason`, `next` and `payload`
+are absent when null and `coverage.not_indexed` is absent when empty. `index` has `coverage: null`; find
+run counts in `payload.files` and use `status` for graph coverage.
+
+**Breaking changes in `0.14.0-beta.1`:** cursor tokens are compact signed binary tokens (about 35
+characters unbound, 45 with a repository bound) and earlier tokens are refused `cursor_invalid`; a
+`trace` lists only unresolved rows inside the symbol's span, and its item rows no longer carry `file`;
+`expand` outline members carry `name` (accepted back with `path`); `search` returns one row per Python
+file; `coverage.not_indexed` is grouped per directory with `count`; `summary` and `impact` report
+freshness from the same check as `status`. See [TOOLS-SPEC.md](docs/my-product/TOOLS-SPEC.md) and
+[DATABASE.md](docs/my-product/DATABASE.md) for the exact contracts.
 
 **Breaking change in `0.8.0-beta.1`:** CLI and MCP no longer emit `read_status.decisive`, `next_tools`,
 or duplicate per-tool fields. Use `read_status.stale` for freshness and `coverage`, `totals`, and
