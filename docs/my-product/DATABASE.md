@@ -715,7 +715,12 @@ kind can move a row into the `material` count but never into a different bucket.
 
 A cursor is **signed and stateless**: no `cursor` table, no server memory.
 
-Contents (opaque to the client): `{generation, tool, args_hash, position, issued_at}` + HMAC.
+Contents (opaque to the client): a compact binary payload — header byte (version 2, tool id, repo
+present, packed-generation flag), generation (3 raw bytes for `g-<6 hex>`, else length-prefixed
+UTF-8), 8-byte arguments digest slot, optional 8-byte repository digest slot, and a canonical
+unsigned LEB128 position — followed by the first 12 bytes (96 bits) of HMAC-SHA256 over the payload
+bytes. The token is `base64url(payload).base64url(tag)` with no padding; a typical signed token is
+~35 characters unbound and ~45 bound. Version-1 JSON tokens are refused `cursor_invalid`.
 
 Validation on use:
 

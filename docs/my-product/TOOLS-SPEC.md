@@ -109,9 +109,15 @@ ranking and risk scoring are unchanged.
 
 **Cursor identity (`search`, `trace`, `summary`, `impact`, `expand`; `status` has no cursor).** A cursor binds the generation, the tool
 name and a 16-hex arguments digest: the first 16 lowercase hex characters of SHA-256 over the
-canonical arguments, the same shape for every tool. The body's `repo` field is a 16-hex path digest —
-the first 16 lowercase hex characters of SHA-256 over the repository path (`""` when unbound) — so a
-token minted for one tree is refused under another. A page position counts only the list being paged:
+canonical arguments, the same shape for every tool. The bound repository's 16-hex path digest — the
+first 16 lowercase hex characters of SHA-256 over the repository path (`""` when unbound) — is bound
+too, so a token minted for one tree is refused under another. The token is a compact binary payload,
+not JSON: `base64url(payload) "." base64url(HMAC-SHA256(key, payload)[0..12])`. The payload is a
+header byte (version 2, tool id, repo-present bit, packed-generation bit), the generation (three raw
+bytes for `g-<6 hex>`, otherwise a length-prefixed string), the args digest slot (eight bytes), the
+optional eight-byte repo slot and a canonical unsigned LEB128 position. A typical signed token is
+~35 characters unbound and ~45 with a repository bound; the 96-bit tag truncation is intentional.
+Version-1 JSON tokens are refused as `cursor_invalid` (no dual reader). A page position counts only the list being paged:
 rows cut from sibling payload lists or from `coverage.not_indexed` do not advance it. A non-default
 `detail` (`ranking` on `search`, `health` on `summary`) is part of the hashed arguments and mints a
 new cursor identity: a cursor from one detail level is refused with `cursor_mismatch` under the other

@@ -33,11 +33,10 @@ pub const MAX_BUDGET_TOKENS: u64 = 32_000;
 /// Characters reserved for the continuation token while truncating.
 ///
 /// `next` is only minted once the drop count is final, so the measurement has to charge for a token
-/// it has not seen yet — and a short charge is spent by the real token afterwards: a signed cursor
-/// for this app measures 211 bytes unbound and 298 with this repository's canonical path stamped
-/// into it, so a 128-byte reserve left budget-filling replies up to 83 bytes over their own ceiling,
-/// and a 256-byte reserve broke at 298. 384 is the ceiling `tests/envelope_budget.rs` pins: a longer
-/// canonical path than the reserve covers fails there rather than in a client.
+/// it has not seen yet — and a short charge is spent by the real token afterwards. The v2 binary
+/// cursor measures 35 characters unbound and 45 with a bound repository at a typical position (55
+/// at the safe-integer ceiling), so 384 over-reserves; it is kept as the conservative ceiling
+/// `tests/envelope_budget.rs` pins so the trim order and paging contract stay byte-stable.
 const NEXT_TOKEN_RESERVE_CHARS: usize = 384;
 
 /// Bytes a drained array serialises to (`[]`): the floor a list can be cut to, never below.

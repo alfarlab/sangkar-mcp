@@ -890,9 +890,9 @@ fn below_the_envelopes_own_floor_the_envelope_is_returned_untouched_and_unlabell
 // emit: the reserve charged for the continuation token
 // ---------------------------------------------------------------------------------------------
 
-/// The cursor a real call mints is longer than this: `cursor.ts` stamps the repository's canonical
-/// path into the wire, which takes this repository's token to 298 bytes. The reserve is 384, and
-/// charging exactly that many characters is what keeps a filled envelope inside its own ceiling.
+/// The reserve is 384 characters and this test charges exactly that many through a synthetic token
+/// longer than any real v2 binary cursor (~35 unbound, ~45 bound): charging the full reserve is what
+/// keeps a filled envelope inside its own ceiling.
 const TOKEN_CHARS: usize = 384;
 
 #[test]

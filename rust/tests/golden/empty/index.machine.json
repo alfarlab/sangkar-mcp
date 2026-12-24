@@ -5,6 +5,6 @@
     "fast",
     "--no-register"
   ],
-  "stdout": "{\"status\":\"ok\",\"summary\":\"Fast index published: 0 file(s) parsed, 0 failed, 0 edge(s) in 0.0s.\",\"read_status\":{\"generation\":\"g-e2a336\",\"indexed_at\":\"2026-12-24T07:51:25.345Z\",\"stale\":false,\"stale_checked_at\":\"2026-12-24T07:51:25.345Z\"},\"coverage\":null,\"totals\":{\"total_relation\":\"gte\"},\"truncated\":false,\"payload\":{\"mode\":\"fast\",\"duration_ms\":34,\"files\":{\"scanned\":0,\"parsed\":0,\"failed\":0},\"outcome\":\"published\"}}\n",
+  "stdout": "{\"status\":\"ok\",\"summary\":\"Fast index published: 0 file(s) parsed, 0 failed, 0 edge(s) in 0.0s.\",\"read_status\":{\"generation\":\"g-2117cd\",\"indexed_at\":\"2026-12-24T09:26:35.838Z\",\"stale\":false,\"stale_checked_at\":\"2026-12-24T09:26:35.838Z\"},\"coverage\":null,\"totals\":{\"total_relation\":\"gte\"},\"truncated\":false,\"payload\":{\"mode\":\"fast\",\"duration_ms\":37,\"files\":{\"scanned\":0,\"parsed\":0,\"failed\":0},\"outcome\":\"published\"}}\n",
   "exit_code": 0
 }

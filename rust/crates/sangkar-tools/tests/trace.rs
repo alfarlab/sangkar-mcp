@@ -2301,7 +2301,7 @@ fn the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte() {
         reader: Rc::new(polyglot()),
         cursor,
         log: Logger::with_sink("trace", |_, _, _| {}),
-        now: || "2026-12-24T07:51:24.088Z".to_owned(),
+        now: || "2026-12-24T09:26:34.476Z".to_owned(),
         config: Rc::new(
             load_config(&[], &|_key: &str| None, Path::new(PARITY_REPO))
                 .expect("resolve the captured archive's config"),
