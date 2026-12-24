@@ -817,11 +817,11 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "sangkar-boundary"
-version = "0.13.0-beta.3"
+version = "0.14.0-beta.1"
 
 [[package]]
 name = "sangkar-cli"
-version = "0.13.0-beta.3"
+version = "0.14.0-beta.1"
 dependencies = [
  "axum",
  "http-body-util",
@@ -842,7 +842,7 @@ dependencies = [
 
 [[package]]
 name = "sangkar-core"
-version = "0.13.0-beta.3"
+version = "0.14.0-beta.1"
 dependencies = [
  "base64",
  "constant_time_eq",
@@ -856,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "sangkar-daemon"
-version = "0.13.0-beta.3"
+version = "0.14.0-beta.1"
 dependencies = [
  "sangkar-core",
  "sangkar-index",
@@ -868,7 +868,7 @@ dependencies = [
 
 [[package]]
 name = "sangkar-domain"
-version = "0.13.0-beta.3"
+version = "0.14.0-beta.1"
 dependencies = [
  "sangkar-core",
  "sangkar-store",
@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "sangkar-index"
-version = "0.13.0-beta.3"
+version = "0.14.0-beta.1"
 dependencies = [
  "regex",
  "sangkar-core",
@@ -900,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "sangkar-store"
-version = "0.13.0-beta.3"
+version = "0.14.0-beta.1"
 dependencies = [
  "rusqlite",
  "sangkar-core",
@@ -908,7 +908,7 @@ dependencies = [
 
 [[package]]
 name = "sangkar-telemetry"
-version = "0.13.0-beta.3"
+version = "0.14.0-beta.1"
 dependencies = [
  "chrono",
  "sangkar-core",
@@ -918,7 +918,7 @@ dependencies = [
 
 [[package]]
 name = "sangkar-tools"
-version = "0.13.0-beta.3"
+version = "0.14.0-beta.1"
 dependencies = [
  "sangkar-core",
  "sangkar-domain",

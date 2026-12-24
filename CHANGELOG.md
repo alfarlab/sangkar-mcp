@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.14.0-beta.1] — 2026-12-24
+
+**Breaking changes:**
+
+- **Compact binary cursors.** Cursor tokens are now a binary v2 payload signed with a 96-bit
+  HMAC-SHA256 tag: `base64url(payload).base64url(tag)`. A typical token is ~35 characters unbound and
+  ~45 with a repository bound (down from ~170), carrying the generation (packed for `g-<6 hex>`),
+  tool id, 8-byte argument and repository digest slots, and a canonical varint position. Earlier
+  version-1 tokens are refused as `cursor_invalid` — any in-flight page must be re-requested. The
+  refusal order (shape, MAC, generation, then repo/tool/args) is unchanged. See `DATABASE.md` §8.
+- **Quieter envelopes.** On the CLI/MCP wire, `truncation_reason`, `next` and `payload` are omitted
+  when null, and `coverage.not_indexed` is omitted when empty. `webui` API keeps the typed shape.
+- **Grouped skip lists.** `coverage.not_indexed` folds a directory's rows into one `{path, reason,
+  count}` row when it has at least three rows; `coverage.skipped` still equals the sum of `count`.
+  `summary`'s `payload.not_indexed` stays an ungrouped paged file list.
+- **Trace.** `payload.unresolved` lists only unresolved sites inside the traced symbol's line span
+  (the census and `coverage.unresolved_edges` stay file-wide), and item rows are
+  `{id, qn, kind, line, hop}` without the duplicate `file`.
+- **Expand outline.** Members carry the short `name` (no `qn`); `expand(target: <name>, path: <file>)`
+  and `trace` accept it back.
+- **Search.** A Python file's `module` + `file` duplicate collapses to the single `file` row, keeping
+  the better rank and score.
+- **Freshness.** `summary` and `impact` take `read_status` from the same `check_freshness` verdict as
+  `status`; `summary scope=repo` coverage is repository-wide, so `skipped` matches `status`.
+
+**Fixes and efficiency:**
+
+- **Budget order.** Unpinned `coverage.not_indexed` rows trim first, then payload lists down to one
+  row (largest first), then remaining list tails, and pinned rows last; paging positions advance only
+  by drops from the paged list itself.
+- **Python binding recall.** The extractor records parameter annotations and `self`/class attribute
+  types, and the resolver binds `svc.run()` / `self.repo.save()` through them. Python stdlib receivers
+  (`re.compile`, `json.loads`, `os.path.join`) bucket as `builtin_stdlib`. A fresh index of the
+  measured Python tree (681 files, commit `60ba2b7`) reports 20,078 unresolved sites (82.5% of call
+  sites; 5,858 `receiver_type_unknown`, 2,797 `builtin_stdlib`); the earlier `cognesia-server`
+  baseline is a different tree, so the two are not a like-for-like delta.
+- **Entry points and flows.** Finalize writes `is_entry = 1` and `reachable_count` for Python handlers
+  decorated with route/task/command decorators, so `summary` and `impact` report real entry points and
+  flows; every other node stays `is_entry = 0` with `reachable_count` NULL. No schema migration is
+  needed — the columns already exist.
+- Dashboard: the health panel notes entry points are detected for Python route/task/command
+  decorators, and trace relationship rows derive the file path from the qualified name.
+
 ## [0.13.0-beta.3] — 2026-12-10
 
 - **A linked worktree builds itself.** While the daemon runs, every Git repository family with at least one registered checkout that is watched and reachable is asked once — `git worktree list --porcelain -z`, at the first watched anchor in registry order, whose interval becomes the family's default — which linked checkouts it has, and each verified one is watched with its own `<checkout>/.sangkar`. Such a checkout is asked for a first run without waiting for an edit, so a missing graph, or a private copy of a same-family checkout's graph that may be repaired, is built on its first observation. The derived set is memory only: never in `sangkar.json`, never in `daemon.state.json`. Its own `config.json` still decides the interval and `watch: false` there opts it out, a registered opt-out wins over the listing, and a family with no watched registered anchor derives nothing. A listing that cannot be read keeps what the last good answer justified; a destination this checkout may not write is one note on stderr and no run at all, even when a file changes meanwhile.
@@ -63,6 +106,7 @@
 
 See the [client migration guide](docs/my-product/TOOLS-SPEC.md#0-consumer-migration-compact-output-cutover) for field mappings. To roll back, reinstall `0.7.0-beta.4` using `sh install.sh --version 0.7.0-beta.4`. No database migration is needed.
 
+[0.14.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.14.0-beta.1
 [0.13.0-beta.3]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.13.0-beta.3
 [0.13.0-beta.2]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.13.0-beta.2
 [0.13.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.13.0-beta.1
