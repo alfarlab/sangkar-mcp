@@ -1,0 +1,49 @@
+{
+  "phase": "phase_0",
+  "title": "Bound cycle-list query work",
+  "tasks": [
+    {
+      "id": "TASK-001",
+      "title": "Materialize ranked cycle components",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-store/src/read/health.rs"
+      ],
+      "details": {
+        "goal": "Stop the summary health and WebUI health paths from recomputing ranked cycle components for each graph node. Cover the planner regression without wall-clock assertions.",
+        "contract": "Keep `pub fn cycles(conn: &Conn, limit: i64) -> Result<Vec<CycleRow>, AppError>` and its prepared cache, parameter binding, error mapping and row folding unchanged. Preserve cycle selection, self-loops, component cap, size descending and smallest member ID tiebreak, every selected member, and member order by `qn`. No schema, dependency, payload, golden or dashboard changes. Do not touch live databases or rebuild indexes.",
+        "steps": [
+          "Add inline unit test `cycle_query_bounds_sqlite_work` that uses `rusqlite::Connection::open_in_memory()` and `crate::migrate::migrate` to seed a real schema with 1,000 nodes and metrics (one cyclic pair, one cyclic self-loop, 997 noncyclic singleton SCCs).",
+          "Prepare production `CYCLES_SQL`, bind cap 5, exhaust its rows, and assert the ordered tuples of SCC ID, component size and member QN match the two cycles.",
+          "Assert `Statement::get_status(StatementStatus::VmStep)` is below 1,000,000 after consuming all rows. Run the focused test on original SQL first and confirm only the VM bound fails (probe: 36,045,076 steps).",
+          "Replace `WITH comp AS (` with `WITH comp AS MATERIALIZED (`. Explain in one short comment why recalculating the ranked list per node is too costly."
+        ],
+        "verify": "From `rust/` on the pinned toolchain, run `cargo test --locked -j 1 -p sangkar-store --lib cycle_query_bounds_sqlite_work -- --test-threads=1` before and after the SQL change, and `cargo fmt -p sangkar-store -- --check` after the change. Before compiling, check available CPU/RAM and run one low-priority job with a 120-second timeout. Done when exactly one focused test runs, fails the VM bound on original SQL, passes with materialization under 1,000,000 steps, and formatting passes."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-28T03:13:51Z"
+    },
+    {
+      "id": "TASK-002",
+      "title": "Verify shared health read parity",
+      "agent": "verify",
+      "size": "S",
+      "files": [],
+      "pre_request": [
+        "TASK-001"
+      ],
+      "details": {
+        "goal": "Prove the cycle query optimization leaves existing store and health surfaces unchanged.",
+        "contract": "Read-only verification of the integrated fix. Existing fixtures create isolated test databases; do not start a daemon, touch live databases or indexes, edit source, or update golden files. The cycle list still applies its limit to components, orders ties by smallest member ID and members by `qn`, and returns self-loops and all members. No payload changes.",
+        "steps": [],
+        "verify": "From `rust/` on the pinned toolchain, run `cargo test --locked -j 1 -p sangkar-store --test read_health -- --test-threads=1`, `cargo test --locked -j 1 -p sangkar-tools --test summary health -- --test-threads=1`, and `cargo test --locked -j 1 -p sangkar-cli --test webui_api health_routes_agree_with_the_tool_answers -- --exact --test-threads=1`. Check CPU/RAM once before compiling, run sequentially at low priority, and cap each command at 120 seconds. Done when all three run nonzero tests and pass; report any gated or timed-out command as unverified."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-28T03:14:00Z"
+    }
+  ],
+  "updated_at": "2026-12-28T03:14:00Z"
+}
