@@ -490,6 +490,36 @@ pub fn emit_paged<T>(
 where
     T: Serialize + DeserializeOwned,
 {
+    emit_trimmed(env, budget_tokens, Some(&mut mint))
+}
+
+/// [`emit_paged`] for a tool whose answer has no paged list: the trim is the same, `truncated` and
+/// `truncation_reason` are set and `total_relation` is downgraded, but no `next` cursor is minted
+/// because there is no list a continuation could resume. A token here would point at a page that
+/// cannot advance, and a client following it would loop.
+///
+/// # Errors
+/// `budget_too_large` when `budget_tokens` exceeds [`MAX_BUDGET_TOKENS`]; `internal` when the
+/// envelope cannot be serialised, which no contract type can trigger.
+pub fn emit_without_next<T>(env: Envelope<T>, budget_tokens: u64) -> Result<Envelope<T>, AppError>
+where
+    T: Serialize + DeserializeOwned,
+{
+    emit_trimmed(env, budget_tokens, None)
+}
+
+/// The single trimming implementation behind [`emit`], [`emit_paged`] and [`emit_without_next`].
+///
+/// The placeholder `next` is charged while planning whether or not a token is finally minted, so
+/// the same envelope trims to the same rows with and without a continuation.
+fn emit_trimmed<T>(
+    env: Envelope<T>,
+    budget_tokens: u64,
+    mint: Option<&mut dyn FnMut(&Drops) -> String>,
+) -> Result<Envelope<T>, AppError>
+where
+    T: Serialize + DeserializeOwned,
+{
     /// The envelope as it arrived, except that a payload flagged as truncated may never claim an
     /// exact total even if it fits. Only [`emit`] calls this: the downgrade is emit's decision, not
     /// a policy of its own.
@@ -565,7 +595,7 @@ where
     let mut emitted: Envelope<T> = serde_json::from_value(draft).map_err(|error| {
         AppError::internal(format!("the trimmed envelope is not an envelope: {error}"))
     })?;
-    emitted.next = Some(mint(&drops));
+    emitted.next = mint.map(|mint| mint(&drops));
     Ok(emitted)
 }
 

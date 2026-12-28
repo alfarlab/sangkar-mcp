@@ -12,13 +12,16 @@
 //! never match, so the harness drops to a structural comparison and the byte assertion that reads
 //! key order and number spelling silently skips.
 //!
-//! Four rules the table is built on, each proved in `crates/sangkar-core/tests/golden_overlay.rs`:
+//! Three rules the table is built on, each proved in `crates/sangkar-core/tests/golden_overlay.rs`:
 //!
 //! - an `append` row's target key must be absent: a key the capture already carries is an error, not
 //!   an overwrite, because the capture is the authority and an overlay that replaced a recorded key
 //!   would hide the drift it exists to expose;
 //! - a `replace` row's site must hold exactly its `from`: the capture is the authority there too, so
 //!   a capture that has drifted past the declared move fails loudly instead of being silently moved;
+//! - a `remove` row's key must be present: a field this build no longer emits is declared per site so
+//!   the missing key is expected, and a capture that never carried it fails rather than passing
+//!   silently;
 //! - a new key lands last in its object, because this serialiser (`preserve_order`) appends what it
 //!   has just been given, and the byte assertion compares positions as well as values;
 //! - [`added_keys`] lists what the table has to declare: the dotted paths a run's answer carries
@@ -27,14 +30,16 @@
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-/// One amendment to one golden: a key this build adds, or a recorded value it moves.
+/// One amendment to one golden: a key this build adds, a recorded value it moves, or a recorded key
+/// it no longer emits.
 ///
-/// The two shapes are told apart by their fields, so the table stays one array per golden.
+/// The three shapes are told apart by their fields, so the table stays one array per golden; unknown
+/// fields are refused, so a mistyped row cannot silently parse as a `remove`.
 /// `pointer` is an RFC 6901 pointer: `/payload/health` names a key one level under `payload`, and
 /// `/payload/risk/score` names the number itself. Values are written verbatim, so the table reads
 /// the way the payload will.
 #[derive(Clone, Debug, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum Amendment {
     /// A key the capture does not carry, appended last in its object with this value.
     Append { pointer: String, value: Value },
@@ -45,13 +50,18 @@ pub enum Amendment {
         from: Value,
         to: Value,
     },
+    /// A key the capture carries and this build no longer emits: removed from its object, and only
+    /// while the capture still carries it.
+    Remove { pointer: String },
 }
 
 impl Amendment {
     /// The RFC 6901 pointer this row amends.
     fn pointer(&self) -> &str {
         match self {
-            Self::Append { pointer, .. } | Self::Replace { pointer, .. } => pointer,
+            Self::Append { pointer, .. }
+            | Self::Replace { pointer, .. }
+            | Self::Remove { pointer } => pointer,
         }
     }
 }
@@ -92,12 +102,13 @@ pub fn amendments_from(text: &str) -> Result<Vec<(String, Vec<Amendment>)>, Stri
                 .into_iter()
                 .enumerate()
                 .map(|(index, row)| {
-                    // The two shapes share a field set that tells them apart, so the parse error is
-                    // all `serde` reports; naming both shapes is what makes it actionable.
+                    // The three shapes share field sets that tell them apart, so the parse error is
+                    // all `serde` reports; naming all three shapes is what makes it actionable.
                     let amendment: Amendment = serde_json::from_value(row).map_err(|error| {
                         format!(
                             "{file} entry {index}: an amendment is {{\"pointer\", \"value\"}} \
-                             (append) or {{\"pointer\", \"from\", \"to\"}} (replace): {error}"
+                             (append), {{\"pointer\", \"from\", \"to\"}} (replace) or \
+                             {{\"pointer\"}} (remove): {error}"
                         )
                     })?;
                     pointer_tokens(amendment.pointer())
@@ -115,18 +126,21 @@ pub fn amendments_from(text: &str) -> Result<Vec<(String, Vec<Amendment>)>, Stri
 /// An `append` creates a parent the capture does not carry yet as an empty object, so its pointer
 /// names a site whether or not the golden reaches it today; the key itself must be absent, and a
 /// site that already carries it is an error rather than a replacement. A `replace` names an existing
-/// site and moves it, but only while that site holds exactly `from`.
+/// site and moves it, but only while that site holds exactly `from`. A `remove` names an existing
+/// key and takes it out of its object; a capture that no longer carries the key fails loudly.
 ///
 /// # Errors
 ///
 /// A pointer that is not an RFC 6901 pointer, an empty one (it names the whole document, not a site
 /// inside it), a segment that would have to descend through a non-object, an `append` site that
-/// already carries the key, and a `replace` site that is absent or holds anything but `from`.
+/// already carries the key, and a `replace` or `remove` site that is absent (or, for `replace`,
+/// holds anything but `from`).
 pub fn apply(expected: &mut Value, amendments: &[Amendment]) -> Result<(), String> {
     for amendment in amendments {
         match amendment {
             Amendment::Append { pointer, value } => append(expected, pointer, value)?,
             Amendment::Replace { pointer, from, to } => replace(expected, pointer, from, to)?,
+            Amendment::Remove { pointer } => remove(expected, pointer)?,
         }
     }
     Ok(())
@@ -165,6 +179,35 @@ fn replace(expected: &mut Value, pointer: &str, from: &Value, to: &Value) -> Res
         ));
     }
     *site = to.clone();
+    Ok(())
+}
+
+/// Takes the key `pointer` names out of its object, refusing unless the capture carries it.
+fn remove(expected: &mut Value, pointer: &str) -> Result<(), String> {
+    let mut tokens = pointer_tokens(pointer)?;
+    let Some(key) = tokens.pop() else {
+        return Err(format!(
+            "{pointer:?} names the whole document; an amendment names one site inside it"
+        ));
+    };
+    let Some(parent) = node_at(expected, &tokens) else {
+        return Err(format!(
+            "the capture carries no object holding {pointer}; a remove takes out a recorded key and \
+             never invents a site"
+        ));
+    };
+    let Value::Object(object) = parent else {
+        return Err(format!(
+            "{pointer} removes a key from an object, but the site it reaches is {}",
+            kind(parent)
+        ));
+    };
+    if object.shift_remove(&key).is_none() {
+        return Err(format!(
+            "the capture carries nothing at {pointer}; a remove takes out a recorded key, so a \
+             capture that never carried it has drifted from this amendment"
+        ));
+    }
     Ok(())
 }
 

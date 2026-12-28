@@ -12,10 +12,12 @@
 //! once over the scope's paths; the risk arithmetic is [`sangkar_domain::risk`]'s; the change set is
 //! [`sangkar_domain::diff`]'s; and how the payload is sized is [`sangkar_core::budget`]'s.
 //!
-//! Pagination is one integer. Each scope names exactly one *paged* list — the ranked one for `change`
-//! and `area`, the only unbounded one for `repo` — and the cursor's `position` is the number of its
-//! items already delivered. The supporting lists (the changed files, the suggested calls, the entry
-//! points) are module-sized and are rebuilt on every page, because they are the context that makes a
+//! Pagination is one integer. `change` and `area` each name exactly one *paged* list — the ranked one
+//! — and the cursor's `position` is the number of its items already delivered. `repo` names none:
+//! every list it publishes is bounded (entry points, hotspots, flows, languages), so a budget cut
+//! sets `truncated`/`truncation_reason` and mints no `next` — a token would point at a page that
+//! cannot advance. The supporting lists (the changed files, the suggested calls, the entry points)
+//! are module-sized and are rebuilt on every page, because they are the context that makes a
 //! continuation readable rather than a second half of a ranking.
 //!
 //! ## The decisions this file makes, in the order a call meets them
@@ -75,7 +77,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use sangkar_core::budget::{budget_floor_of, emit_paged};
+use sangkar_core::budget::{budget_floor_of, emit_paged, emit_without_next};
 use sangkar_core::cursor::{CursorExpectation, CursorPayload, CursorResult, args_digest};
 use sangkar_core::envelope::{
     BootstrappingSpec, Coverage, Envelope, EnvelopeSpec, ReadStatus, TotalRelation, Totals,
@@ -152,9 +154,9 @@ const UNREAD_ANSWER: &str = "the read that would have answered it failed";
 /// the symbol is "modified". Inventing "added" from line numbers would be a guess.
 const SYMBOL_CHANGE_MODIFIED: &str = "modified";
 
-/// The payload list each scope pages: only rows cut from it advance that scope's cursor.
+/// The payload list each paged scope slices: only rows cut from it advance that scope's cursor.
+/// `repo` has no such list, so it has no entry here.
 const CHANGE_PAGED_SLOT: &str = "/changed_symbols";
-const REPO_PAGED_SLOT: &str = "/not_indexed";
 const AREA_PAGED_SLOT: &str = "/surface";
 
 /// A symbol's risk, the aggregate's, and every other JSON float the wire carries — serialised so an
@@ -545,13 +547,6 @@ struct FlowRow {
     files: u64,
 }
 
-/// One path the indexer looked at and did not index, with the reason it says so.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-struct NotIndexedRow {
-    path: String,
-    reason: String,
-}
-
 /// `scope: "repo"` — what the repository is, at the size of one screen.
 #[derive(Clone, Debug, Serialize)]
 struct RepoPayload {
@@ -564,7 +559,6 @@ struct RepoPayload {
     coupling_hotspots: Vec<HotspotPayload>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     flows: Vec<FlowRow>,
-    not_indexed: Vec<NotIndexedRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unresolved: Option<UnresolvedCensusPayload>,
     health: Health,
@@ -595,8 +589,8 @@ struct Built {
     next_tools: Vec<String>,
     /// Items in the scope's paged list, before this page was taken.
     paged_length: usize,
-    /// JSON pointer below `payload` of the scope's paged list.
-    paged_slot: &'static str,
+    /// JSON pointer below `payload` of the scope's paged list; `None` for a scope with none.
+    paged_slot: Option<&'static str>,
     /// A bounded list hit its bound, so the payload shows a leading sample rather than everything.
     item_capped: bool,
 }
@@ -1062,7 +1056,7 @@ fn build_change(
         totals,
         next_tools: names(CHANGE_NEXT_TOOLS),
         paged_length: symbols.len(),
-        paged_slot: CHANGE_PAGED_SLOT,
+        paged_slot: Some(CHANGE_PAGED_SLOT),
         item_capped: false,
     })
 }
@@ -1071,8 +1065,6 @@ fn build_change(
 fn build_repo(
     ctx: &ToolContext,
     generation: &GenerationRow,
-    rows: &PathCoverage,
-    start: u64,
     relation: TotalRelation,
     census: &CensusTotals,
     health: &Health,
@@ -1115,14 +1107,6 @@ fn build_repo(
         });
     }
 
-    let not_indexed: Vec<NotIndexedRow> = rows
-        .not_indexed
-        .iter()
-        .map(|row| NotIndexedRow {
-            path: row.path.clone(),
-            reason: row.reason.clone(),
-        })
-        .collect();
     let entry_points: Vec<EntryPointPayload> = entry_rows
         .iter()
         .map(|row| EntryPointPayload {
@@ -1141,8 +1125,8 @@ fn build_repo(
     }
     let largest_coupling = hotspots.first();
 
-    // `not_indexed` is the one list this scope does not bound, so it is the paged list: it is what a
-    // budget cuts, and a continuation resumes exactly the paths that were not shown.
+    // Every list this scope publishes is bounded, so nothing is paged: a budget cut trims the
+    // samples and reports `truncated` without minting a continuation that could not advance.
     let dominance = dominant.map_or_else(
         || "no language was indexed".to_owned(),
         |row| {
@@ -1184,7 +1168,6 @@ fn build_repo(
         entry_points,
         coupling_hotspots: hotspots,
         flows,
-        not_indexed: slice_from(&not_indexed, start),
         unresolved: census.payload,
         health: health.clone(),
     };
@@ -1199,7 +1182,7 @@ fn build_repo(
             .with_total("flows", Some(count(payload.flows.len())))
             .with_unresolved_material(census.material),
     );
-    let paged_length = not_indexed.len();
+    let paged_length = 0;
 
     Ok(Built {
         summary: format!(
@@ -1210,7 +1193,7 @@ fn build_repo(
         totals,
         next_tools: names(REPO_NEXT_TOOLS),
         paged_length,
-        paged_slot: REPO_PAGED_SLOT,
+        paged_slot: None,
         item_capped,
     })
 }
@@ -1319,7 +1302,7 @@ fn build_area(
         totals,
         next_tools: names(AREA_NEXT_TOOLS),
         paged_length: surface.len(),
-        paged_slot: AREA_PAGED_SLOT,
+        paged_slot: Some(AREA_PAGED_SLOT),
         item_capped: false,
     })
 }
@@ -1541,15 +1524,7 @@ fn answer(ctx: &ToolContext, args: &SummaryArgs) -> Result<Envelope<Value>, AppE
     let health = Health::of(ctx.reader.as_ref(), args.health())?;
 
     let built = match scope {
-        Scope::Repo => build_repo(
-            ctx,
-            &generation_row,
-            &rows,
-            start,
-            assembly.relation,
-            &census,
-            &health,
-        )?,
+        Scope::Repo => build_repo(ctx, &generation_row, assembly.relation, &census, &health)?,
         Scope::Area => build_area(
             ctx,
             &target,
@@ -1588,19 +1563,25 @@ fn answer(ctx: &ToolContext, args: &SummaryArgs) -> Result<Envelope<Value>, AppE
 
     let paged_length = u64::try_from(built.paged_length).unwrap_or(u64::MAX);
     let paged_slot = built.paged_slot;
-    let emitted = emit_paged(envelope, budget, |drops| {
-        let dropped = u64::try_from(drops.in_slot(paged_slot)).unwrap_or(u64::MAX);
-        // `min(paged_length, max(start, paged_length - dropped))`: only rows cut from this scope's
-        // paged list advance the position; coverage or sibling-slot drops never make a page resume
-        // early, and the cap keeps a past-the-end cursor from moving further forward.
-        let position = paged_length.min(start.max(paged_length.saturating_sub(dropped)));
-        ctx.cursor.sign(&CursorPayload {
-            generation: generation.clone(),
-            tool: NAME.to_owned(),
-            args_hash: args_hash.clone(),
-            position,
-        })
-    });
+    let emitted = match paged_slot {
+        Some(slot) => emit_paged(envelope, budget, |drops| {
+            let dropped = u64::try_from(drops.in_slot(slot)).unwrap_or(u64::MAX);
+            // `min(paged_length, max(start, paged_length - dropped))`: only rows cut from this
+            // scope's paged list advance the position; coverage or sibling-slot drops never make a
+            // page resume early, and the cap keeps a past-the-end cursor from moving further
+            // forward.
+            let position = paged_length.min(start.max(paged_length.saturating_sub(dropped)));
+            ctx.cursor.sign(&CursorPayload {
+                generation: generation.clone(),
+                tool: NAME.to_owned(),
+                args_hash: args_hash.clone(),
+                position,
+            })
+        }),
+        // A scope with no paged list (repo) is trimmed the same way but mints no continuation: a
+        // cursor there would point at the same page and loop.
+        None => emit_without_next(envelope, budget),
+    };
 
     let emitted = match emitted {
         Ok(emitted) => emitted,

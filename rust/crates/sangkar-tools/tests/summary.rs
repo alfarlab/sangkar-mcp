@@ -6,7 +6,8 @@
 //! coverage; a rename is one entry with `from`), the census that explains an unresolved total, the
 //! area scope's `incoming_edges_total`, the scope-specific `next_tools`, and the two health counts
 //! with the `detail: "health"` lists they widen to — plus the three captured goldens
-//! (`rust/tests/golden/polyglot/summary*.json`) and the page golden's own cursor token.
+//! (`rust/tests/golden/polyglot/summary*.json`) and the page golden's own truncated answer, which
+//! carries no `next` because `scope: "repo"` has no paged list.
 //!
 //! The goldens are the oracle: the Rust envelope is compared field by field with what the TypeScript
 //! CLI wrote, after applying the two post-conditions the composition root owns (`next_tools` from the
@@ -1441,7 +1442,6 @@ fn the_repo_scope_publishes_the_documented_keys() {
             "entry_points",
             "health",
             "languages",
-            "not_indexed",
             "size",
             "unresolved",
         ]
@@ -1449,6 +1449,10 @@ fn the_repo_scope_publishes_the_documented_keys() {
     assert!(
         payload.get("flows").is_none(),
         "an empty flows list is omitted"
+    );
+    assert!(
+        payload.get("not_indexed").is_none(),
+        "repo publishes no skip list; coverage.not_indexed and totals.not_indexed_total carry it"
     );
     assert_eq!(
         envelope.totals.get("flows_total"),
@@ -1545,7 +1549,7 @@ fn the_area_scope_matches_the_captured_answer() {
 }
 
 #[test]
-fn the_page_golden_mints_the_same_next_token_byte_for_byte() {
+fn the_page_golden_marks_the_truncated_repo_answer_without_a_next_token() {
     let expected: Value = captured!("summary.page.json");
     let tree = TempTree::new("golden-page");
     let ctx = context(
@@ -1563,14 +1567,11 @@ fn the_page_golden_mints_the_same_next_token_byte_for_byte() {
         },
     );
 
-    // The parity-critical half: the token pins the generation, the repo the cursor is bound to, the
-    // argument digest and the page position. `position` is `min(paged_length, max(start,
-    // paged_length - dropped_in_slot))` = 0 here, because this scope's paged list `/not_indexed` is
-    // empty — the budget cut the entry points and the hotspots instead.
+    // `repo` has no paged list any more: every list it publishes is bounded, so the budget cut is
+    // reported without a continuation. A token would carry position 0 and resume the same page.
     assert_eq!(
-        envelope.next.as_deref(),
-        expected["next"].as_str(),
-        "the minted cursor is the golden's `next`"
+        envelope.next, None,
+        "a truncated repo answer mints no cursor"
     );
     assert!(envelope.truncated);
     assert_eq!(
@@ -1578,13 +1579,61 @@ fn the_page_golden_mints_the_same_next_token_byte_for_byte() {
         Some(sangkar_core::envelope::TruncationReason::Budget)
     );
 
-    // Then the whole page, so a payload that no longer cuts the way the capture's did fails here
-    // rather than silently in a client.
+    // The whole page, so a payload that no longer cuts the way the capture's did fails here rather
+    // than silently in a client. The golden's two declared removals (`payload.not_indexed`, `next`)
+    // are the contract this build deliberately changed.
     let served = as_captured(&envelope);
-    // The golden's `next` is the same token the handler just minted; comparing the envelopes whole
-    // keeps every other field honest.
     let wanted = golden_as_captured("summary.page.json", expected);
     assert_eq!(served, wanted, "the page's envelope is the captured answer");
+}
+
+#[test]
+fn a_truncated_repo_answer_mints_no_cursor_and_repeats_identically() {
+    let tree = TempTree::new("repo-unpaged");
+    let skipped: Vec<SkippedPathRow> = (0..30)
+        .map(|index| SkippedPathRow {
+            id: 700 + index,
+            path: format!("src/skip_{index:02}/file.bin"),
+            reason: "binary".to_owned(),
+            detail: None,
+            language: None,
+        })
+        .collect();
+    let ctx = context(
+        Polyglot::paging(tree.path()).with_not_indexed(skipped),
+        tree.path(),
+        NOW_TEST_CLOCK,
+        cursor(),
+    );
+    let args = SummaryArgs {
+        scope: Some(Scope::Repo),
+        budget: Some(400),
+        ..SummaryArgs::default()
+    };
+
+    let first = handle(&ctx, &args);
+    assert_eq!(first.status, Status::Ok, "{:?}", first.error);
+    assert!(first.truncated, "the fixture is larger than the budget");
+    assert_eq!(
+        first.truncation_reason,
+        Some(sangkar_core::envelope::TruncationReason::Budget)
+    );
+    assert_eq!(
+        first.next, None,
+        "repo has no paged list, so no continuation is minted"
+    );
+    assert!(
+        first.coverage.not_indexed.len() < 30,
+        "the budget still trims coverage rows"
+    );
+    assert!(
+        payload_of(&first).get("not_indexed").is_none(),
+        "the repo payload carries no skip list"
+    );
+    // A client that re-issues the identical call gets the identical answer: nothing suggests a
+    // loop of ever-advancing pages that cannot advance.
+    let second = handle(&ctx, &args);
+    assert_eq!(as_captured(&first), as_captured(&second));
 }
 
 #[test]

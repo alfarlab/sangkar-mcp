@@ -1,1 +1,35 @@
-{}
+{
+  "broken/summary.json": [
+    { "pointer": "/payload/not_indexed" }
+  ],
+  "broken/summary.page.json": [
+    { "pointer": "/payload/not_indexed" }
+  ],
+  "empty/summary.json": [
+    { "pointer": "/payload/not_indexed" }
+  ],
+  "empty/summary.page.json": [
+    { "pointer": "/payload/not_indexed" }
+  ],
+  "polyglot/summary.json": [
+    { "pointer": "/payload/not_indexed" }
+  ],
+  "polyglot/summary.page.json": [
+    { "pointer": "/payload/not_indexed" },
+    { "pointer": "/next" },
+    {
+      "pointer": "/payload/languages",
+      "from": [
+        { "language": "c", "files": 1 },
+        { "language": "cpp", "files": 1 },
+        { "language": "csharp", "files": 1 }
+      ],
+      "to": [
+        { "language": "c", "files": 1 },
+        { "language": "cpp", "files": 1 },
+        { "language": "csharp", "files": 1 },
+        { "language": "go", "files": 1 }
+      ]
+    }
+  ]
+}

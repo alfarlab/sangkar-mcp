@@ -1,9 +1,10 @@
 //! The amendment mechanism, proved on documents small enough to read at a glance.
 //!
 //! The claims the parity harness leans on — a new key lands last, a captured key fails the build
-//! instead of being overwritten, a `replace` moves a site only while it holds the declared `from`,
-//! and `added_keys` names what the table has to declare — plus the RFC 6901 spelling and the table
-//! reader's refusal to accept a row that would amend nothing.
+//! instead of being overwritten, a `replace` moves a site only while it holds the declared `from`, a
+//! `remove` takes out a recorded key only while the capture carries it, and `added_keys` names what
+//! the table has to declare — plus the RFC 6901 spelling and the table reader's refusal to accept a
+//! row that would amend nothing.
 
 use sangkar_core::golden_overlay::{Amendment, added_keys, amendments_from, apply};
 use serde_json::{Value, json};
@@ -23,11 +24,18 @@ fn replacement(pointer: &str, from: Value, to: Value) -> Amendment {
     }
 }
 
+fn removal(pointer: &str) -> Amendment {
+    Amendment::Remove {
+        pointer: pointer.to_owned(),
+    }
+}
+
 /// The pointer and value of a row the table must read as an `append`.
 fn appended(row: &Amendment) -> (&str, &Value) {
     match row {
         Amendment::Append { pointer, value } => (pointer.as_str(), value),
         Amendment::Replace { pointer, .. } => panic!("{pointer} declares a replace"),
+        Amendment::Remove { pointer } => panic!("{pointer} declares a remove"),
     }
 }
 
@@ -223,6 +231,60 @@ fn apply_applies_both_kinds_in_the_order_the_table_declares() {
 }
 
 #[test]
+fn apply_removes_a_recorded_key_and_keeps_the_remaining_order() {
+    let mut expected =
+        json!({"payload": {"flows": [], "not_indexed": [], "health": {"cycles": 0}}});
+    apply(&mut expected, &[removal("/payload/not_indexed")])
+        .expect("the capture carries the declared key");
+
+    assert_eq!(
+        serde_json::to_string(&expected).expect("the document is serialisable"),
+        r#"{"payload":{"flows":[],"health":{"cycles":0}}}"#
+    );
+}
+
+#[test]
+fn apply_errors_naming_the_pointer_when_a_remove_names_an_absent_key() {
+    let capture = json!({"payload": {"health": {"cycles": 0}}});
+    let mut expected = capture.clone();
+    let error = apply(&mut expected, &[removal("/payload/not_indexed")])
+        .expect_err("not_indexed is absent, and a remove never invents a site");
+
+    assert!(error.contains("/payload/not_indexed"), "{error}");
+    assert!(error.contains("nothing"), "{error}");
+    assert_eq!(expected, capture, "a refused amendment writes nothing");
+}
+
+#[test]
+fn apply_rejects_the_whole_document_as_a_remove_pointer() {
+    let mut expected = json!({"payload": {}});
+    let error = apply(&mut expected, &[removal("")])
+        .expect_err("the empty pointer names the document, which has no key to take out");
+
+    assert!(error.contains("whole document"), "{error}");
+    assert_eq!(expected, json!({"payload": {}}));
+}
+
+#[test]
+fn apply_applies_all_three_kinds_in_the_order_the_table_declares() {
+    let mut expected = json!({"payload": {"risk": {"score": 0.29}, "not_indexed": []}});
+    apply(
+        &mut expected,
+        &[
+            removal("/payload/not_indexed"),
+            replacement("/payload/risk/score", json!(0.29), json!(0.36)),
+            amendment("/payload/risk/band", json!("low")),
+        ],
+    )
+    .expect("all three kinds apply to the same document");
+
+    assert_eq!(
+        serde_json::to_string(&expected).expect("the document is serialisable"),
+        r#"{"payload":{"risk":{"score":0.36,"band":"low"}}}"#
+    );
+}
+
+#[test]
 fn apply_rejects_the_whole_document_as_a_replace_pointer() {
     let mut expected = json!({"payload": {}});
     let error = apply(&mut expected, &[replacement("", json!(1), json!(2))])
@@ -331,6 +393,31 @@ fn amendments_from_reads_both_kinds_from_one_array() {
 }
 
 #[test]
+fn amendments_from_reads_the_remove_row_from_one_array() {
+    let table = r#"{
+        "polyglot/summary.page.json": [
+            {"pointer": "/payload/not_indexed"},
+            {"pointer": "/next"}
+        ]
+    }"#;
+    let read = amendments_from(table).expect("a well-formed table with removals");
+
+    assert!(matches!(
+        read[0].1[0],
+        Amendment::Remove { ref pointer } if pointer == "/payload/not_indexed"
+    ));
+    assert!(matches!(
+        read[0].1[1],
+        Amendment::Remove { ref pointer } if pointer == "/next"
+    ));
+
+    let mut captured: Value = serde_json::from_str(r#"{"payload":{"not_indexed":[]},"next":"x"}"#)
+        .expect("the capture is JSON");
+    apply(&mut captured, &read[0].1).expect("the capture carries both keys");
+    assert_eq!(captured, json!({"payload": {}}));
+}
+
+#[test]
 fn amendments_from_names_the_file_and_the_entry_it_cannot_read() {
     for (table, fragments) in [
         (
@@ -338,8 +425,8 @@ fn amendments_from_names_the_file_and_the_entry_it_cannot_read() {
             ("polyglot/status.json", "entry 0"),
         ),
         (
-            r#"{"polyglot/status.json": [{"pointer": "/payload/health"}]}"#,
-            ("polyglot/status.json", "value"),
+            r#"{"polyglot/status.json": [{"value": 1}]}"#,
+            ("polyglot/status.json", "entry 0"),
         ),
         (
             r#"{"polyglot/status.json": [{"pointer": "/payload/risk", "from": 1}]}"#,

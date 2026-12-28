@@ -8,7 +8,9 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use sangkar_core::budget::{BYTES_PER_TOKEN, MAX_BUDGET_TOKENS, budget_floor_of, emit, emit_paged};
+use sangkar_core::budget::{
+    BYTES_PER_TOKEN, MAX_BUDGET_TOKENS, budget_floor_of, emit, emit_paged, emit_without_next,
+};
 use sangkar_core::cursor::{Cursor, CursorExpectation, CursorPayload, CursorResult};
 use sangkar_core::envelope::{
     BootstrappingSpec, Coverage, DEFAULT_BOOTSTRAP_MESSAGE, Envelope, EnvelopeSpec,
@@ -367,6 +369,51 @@ fn a_payload_with_no_lists_to_shrink_is_returned_uncut_rather_than_mislabelled()
     assert_eq!(out.truncation_reason, None);
     assert_eq!(calls, 0);
     assert_eq!(out, snapshot);
+}
+
+#[test]
+fn emit_without_next_trims_the_same_rows_and_mints_no_continuation() {
+    let payload = json!({
+        "languages": items(20, "lang"),
+        "siblings": items(5, "sib"),
+    });
+    let entries = skipped(30);
+    let paged = emit_paged(ok(payload.clone(), skipped_spec(&entries)), 500, |drops| {
+        format!("cur_{}", drops.total())
+    })
+    .expect("inside the ceiling");
+    let unpaged =
+        emit_without_next(ok(payload, skipped_spec(&entries)), 500).expect("inside the ceiling");
+
+    assert!(unpaged.truncated);
+    assert_eq!(unpaged.truncation_reason, Some(TruncationReason::Budget));
+    assert_eq!(unpaged.totals.relation(), TotalRelation::Gte);
+    assert_eq!(
+        unpaged.next, None,
+        "a scope with no paged list mints no cursor"
+    );
+    assert!(
+        paged.next.is_some(),
+        "the paged variant still mints its token"
+    );
+
+    // The placeholder `next` is charged while planning, so the same envelope trims to the same
+    // rows with and without a continuation; only the token differs.
+    assert_eq!(unpaged.payload, paged.payload);
+    assert_eq!(unpaged.coverage.not_indexed, paged.coverage.not_indexed);
+}
+
+#[test]
+fn emit_without_next_returns_a_fitting_answer_untouched() {
+    let env = ok(json!({"languages": items(2, "lang")}), base_spec());
+    let snapshot = env.clone();
+
+    let out = emit_without_next(env, MAX_BUDGET_TOKENS).expect("inside the ceiling");
+
+    assert_eq!(out, snapshot);
+    assert!(!out.truncated);
+    assert_eq!(out.next, None);
+    assert_eq!(out.totals.relation(), TotalRelation::Eq);
 }
 
 #[test]

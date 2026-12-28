@@ -202,7 +202,8 @@ pub const PARAMETERS: [Param; 7] = [
         max: None,
         description: "Token ceiling for the answer; this hot path must stay small.",
     },
-    // Continuation for the scopes whose ranked or unbounded list does not fit one page.
+    // Continuation for the scopes whose ranked list does not fit one page (`change`, `area`;
+    // `repo` has no paged list and mints no continuation).
     Param {
         name: "cursor",
         ty: ParamType::Str,

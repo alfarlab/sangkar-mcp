@@ -118,7 +118,9 @@ bytes for `g-<6 hex>`, otherwise a length-prefixed string), the args digest slot
 optional eight-byte repo slot and a canonical unsigned LEB128 position. A typical signed token is
 ~35 characters unbound and ~45 with a repository bound; the 96-bit tag truncation is intentional.
 Version-1 JSON tokens are refused as `cursor_invalid` (no dual reader). A page position counts only the list being paged:
-rows cut from sibling payload lists or from `coverage.not_indexed` do not advance it. A non-default
+rows cut from sibling payload lists or from `coverage.not_indexed` do not advance it. `summary`
+`scope: "repo"` has no paged list, so a truncated repo answer carries `truncated: true` and
+`truncation_reason: "budget"` with no `next`. A non-default
 `detail` (`ranking` on `search`, `health` on `summary`) is part of the hashed arguments and mints a
 new cursor identity: a cursor from one detail level is refused with `cursor_mismatch` under the other
 (the args digest differs; `cursor_expired` is only for a generation change). The hint is `re-run the
@@ -218,8 +220,9 @@ when unscoped). A key with at least `NOT_INDEXED_GROUP_MIN = 3` rows collapses t
 `{ "path": "<dir>/", "reason": "<reason>", "count": <n> }`; a key below the threshold, and a row
 directly in the scope prefix with no further `/`, stays a file row
 `{ "path": "<file>", "reason": "<reason>" }` with `count` omitted because it is 1. A scope path
-naming a file is never grouped. Rows are ordered by path, then reason. `summary`'s
-`payload.not_indexed` is the exception: it stays an ungrouped paged file list, one row per file.
+naming a file is never grouped. Rows are ordered by path, then reason. `summary` publishes no
+payload skip list: `coverage.not_indexed`, `coverage.skipped` and `totals.not_indexed_total` are
+the only skip reporting it carries.
 
 **`coverage.skipped`, `coverage.tests`, `totals.not_indexed_total`.** Two counts and one census,
 each answering a different question:
@@ -237,9 +240,10 @@ serialisation is never larger than the budget. When over budget, `emit()` trims 
 row; (3) the remaining payload slots' last rows in ranked order; (4) pinned `coverage.not_indexed`
 rows. An entry for a path the payload itself names is pinned to the last pass, so the reason for a
 path in the answer survives the cut unless nothing else can pay for it. A cut sets `truncated: true`
-and mints a `next` cursor, keeps `coverage.skipped` at its exact `Σ count` over the assembled rows
-(larger than the printed list when rows were trimmed), and downgrades `total_relation` from `eq` to
-`gte`.
+and — for a scope with a paged list — mints a `next` cursor, keeps `coverage.skipped` at its exact
+`Σ count` over the assembled rows (larger than the printed list when rows were trimmed), and
+downgrades `total_relation` from `eq` to `gte`. `summary` `scope: "repo"` has no paged list, so a
+cut there reports `truncated: true` / `truncation_reason: "budget"` and mints no `next`.
 
 ### 1.2 Why every tool carries these six things
 
@@ -659,7 +663,7 @@ node happens.
 | `target` | string | optional | repo root | Only meaningful for `area`. One param serving one scope is better than a separate `area` tool; the scope enum keeps them discoverable together. |
 | `base` | string | optional | generation's commit | Diff base is a *policy* question (§15 Q4 of `DESIGN.md`). Defaulting to the indexed commit means no git call at query time and no discovery timeout (a real CRG failure mode). Pass an explicit base when you need a different diff. |
 | `budget` | integer | optional | `1200`, or `2500` under `detail: "health"` | This is the hot path at 43 % of measured traffic, so the default is small. `repo` scope is the cold one (3 calls in the measured runs) and must not raise it. The health lists are several times that, so a call that asked for them and passed no ceiling gets `2500` (§9); a `budget` the caller passed is never replaced. |
-| `cursor` | string | optional | `null` | Continuation, mostly for `repo` scope's long lists. |
+| `cursor` | string | optional | `null` | Continuation for the scopes with a paged list (`change`, `area`); `repo` has none and mints no `next`. |
 | `repo` | string | optional | — | The tree whose change set to describe; one answer describes one graph, never a union (§1.3). |
 | `detail` | enum `health` | optional | absent (`compact`) | The manifest's description, verbatim: *Set to health to list the circular dependency chains and orphan symbol candidates. Absent returns the counts only.* One value, and it selects a whole-graph list rather than a payload size (§4 `detail: "health"`). Any other value is refused by the parser, and an in-process caller that passes one gets the compact answer. |
 
@@ -726,17 +730,16 @@ list), so `coverage.skipped` equals `status`'s repo-wide count for the same gene
       { "qn": "src/graph.py::GraphStore", "in": 41, "out": 88 }
     ],
     "flows": [ { "name": "build", "steps": 39, "files": 8 } ],
-    "not_indexed": [ { "path": "docs/legacy.xslt", "reason": "grammar_unavailable" } ],
     "unresolved": { "buckets": { "builtin_stdlib": 74, "external_package": 31, "internal_module": 18, "dynamic_property_call": 40, "receiver_type_unknown": 140, "ambiguous": 18 } },
     "health": { "cycles": 1, "orphans": 22 }
   }
 }
 ```
 
-`summary`'s `payload.not_indexed` is the one skip list that stays ungrouped: it is a paged file list,
-one row per file `{ path, reason }` with no `count`, and a page position counts only that list.
-`coverage.not_indexed` on the same answer still follows §1.1 grouping, and `scope: "repo"`
-assembles that coverage over the whole repository so its `skipped` matches `status`.
+`summary` publishes no payload skip list. `coverage.not_indexed` on the same answer follows §1.1
+grouping, `totals.not_indexed_total` is the repo-wide count, and `scope: "repo"` assembles that
+coverage over the whole repository so its `skipped` matches `status`. Every list `repo` publishes is
+bounded, so it has no paged list and a budget cut mints no `next` (§1.1).
 
 ### `changed_files` rows: `state`, `from` and `symbols`
 

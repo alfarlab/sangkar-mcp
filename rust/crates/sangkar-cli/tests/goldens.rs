@@ -38,7 +38,8 @@
 //!   the capture's own bytes stay the oracle, the byte assertion still runs, and a site that does not
 //!   match fails loudly instead of being overwritten. An `append` row adds a key the capture does not
 //!   carry and fails on a key it does; a `replace` row moves a recorded value and fails unless the
-//!   capture holds exactly its `from`. The counts are printed, so a run that amends nothing says so.
+//!   capture holds exactly its `from`; a `remove` row drops a recorded key and fails when the capture
+//!   no longer carries it. The counts are printed, so a run that amends nothing says so.
 //! - **The TypeScript indexer is preferred while it exists.** phase 2's promise is that the Rust
 //!   *server* serves a *TypeScript-built* graph, so the database is built with
 //!   `~/.bun/bin/bun run bin/sangkar.ts index --mode fast`. Once `bin/sangkar.ts` is gone the write
@@ -1045,6 +1046,7 @@ fn every_golden_answers_the_same() {
     // when everything it did replay agreed.
     let mut appended_sites = 0_usize;
     let mut replaced_values = 0_usize;
+    let mut removed_keys = 0_usize;
     let mut amended_files = 0_usize;
     let mut compared = 0_usize;
     let mut matched = 0_usize;
@@ -1192,6 +1194,10 @@ fn every_golden_answers_the_same() {
                                         .iter()
                                         .filter(|row| matches!(row, Amendment::Replace { .. }))
                                         .count();
+                                    removed_keys += declared
+                                        .iter()
+                                        .filter(|row| matches!(row, Amendment::Remove { .. }))
+                                        .count();
                                     amended_files += 1;
                                 }
                                 true
@@ -1239,12 +1245,13 @@ fn every_golden_answers_the_same() {
         .map(|line| line.split(':').next().unwrap_or(line))
         .collect::<BTreeSet<_>>()
         .len();
-    if appended_sites == 0 && replaced_values == 0 {
+    if appended_sites == 0 && replaced_values == 0 && removed_keys == 0 {
         println!("goldens: 0 amended sites; every capture is compared exactly as recorded");
     } else {
         println!(
-            "goldens: {appended_sites} appended site(s) and {replaced_values} replaced value(s) \
-             across {amended_files} golden file(s), declared by rust/tests/golden/amendments.json"
+            "goldens: {appended_sites} appended site(s), {replaced_values} replaced value(s) and \
+             {removed_keys} removed key(s) across {amended_files} golden file(s), declared by \
+             rust/tests/golden/amendments.json"
         );
     }
     println!(

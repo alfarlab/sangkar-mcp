@@ -115,7 +115,8 @@ Returns: resolution outcome (`ok` / `ambiguous` / `not_found`), the resolved nod
 Scope behaviour:
 
 - `change` → changed files/symbols, risk, top blast radius, test gaps, staleness, next-tool hints
-- `repo` → size, languages, entry points, top 3 flows, coupling hotspots, what is *not* indexed
+- `repo` → size, languages, entry points, top 3 flows, coupling hotspots (skipped paths stay in
+  `coverage.not_indexed`, counted by `totals.not_indexed_total`)
 - `area` → one path: its public surface, its dependents, its risk
 
 `repo` and `area` must **not** be computed on the `change` path (architecture overview got 3 calls vs minimal-context's 1284 — never make the hot path pay for the cold payload).
@@ -177,7 +178,7 @@ One shape for everything. This is the single most important contract in the desi
 | `totals` | object | when lists exist | `{<list>_total, total_relation: "eq"\|"gte"}` |
 | `truncated` | bool | yes | true when `budget` cut the payload |
 | `truncation_reason` | string | when truncated | `budget` \| `item_cap` \| `depth` \| `page` |
-| `next` | string | when truncated | cursor for `expand` |
+| `next` | string | when a truncated answer has a paged list | cursor for `expand` (`summary` `scope: "repo"` has no paged list and mints none) |
 | `suggested_next` / `next_call` | result-specific | when useful | next actions for this result. The static `next_tools` list (historical alias, §0.2) is removed at cutover; its routing moves to the embedded instructions |
 | `error` | object | on failure | `{code, message, hint, retryable}` |
 
@@ -258,7 +259,7 @@ Rules:
 1. Build the full payload in memory, serialise, measure.
 2. If over `budget`, drop the **lowest-ranked** items first, re-serialise, repeat.
 3. Preserve `totals` and `total_relation` through truncation.
-4. Every truncation emits `next` (a cursor) — never a silent cut.
+4. Every truncation of a paged list emits `next` (a cursor) — never a silent cut; a scope with no paged list (`summary` `scope: "repo"`) carries `truncated`/`truncation_reason` and no `next`.
 5. Budget accounting is bytes/tokens with a declared ratio, checked in CI against a pinned table *and* against a worst-case fixture, not just unit-tested per tool.
 
 ### 7.2 `expand(cursor)` — the pressure valve
