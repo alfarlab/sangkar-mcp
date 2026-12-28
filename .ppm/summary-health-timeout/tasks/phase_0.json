@@ -21,9 +21,14 @@
         ],
         "verify": "From `rust/` on the pinned toolchain, run `cargo test --locked -j 1 -p sangkar-store --lib cycle_query_bounds_sqlite_work -- --test-threads=1` before and after the SQL change, and `cargo fmt -p sangkar-store -- --check` after the change. Before compiling, check available CPU/RAM and run one low-priority job with a 120-second timeout. Done when exactly one focused test runs, fails the VM bound on original SQL, passes with materialization under 1,000,000 steps, and formatting passes."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-28T03:13:51Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-28T04:02:45Z",
+          "detail": "Added inline cycle_query_bounds_sqlite_work. Red (original SQL): row assertions passed, VM bound failed at 36,045,076 steps. Green (WITH comp AS MATERIALIZED): 1 passed, 0 failed, 52,112 VM steps (<1,000,000). cargo fmt -p sangkar-store -- --check passed. Only health.rs modified."
+        }
+      ],
+      "updated_at": "2026-12-28T04:03:15Z"
     },
     {
       "id": "TASK-002",
@@ -40,10 +45,15 @@
         "steps": [],
         "verify": "From `rust/` on the pinned toolchain, run `cargo test --locked -j 1 -p sangkar-store --test read_health -- --test-threads=1`, `cargo test --locked -j 1 -p sangkar-tools --test summary health -- --test-threads=1`, and `cargo test --locked -j 1 -p sangkar-cli --test webui_api health_routes_agree_with_the_tool_answers -- --exact --test-threads=1`. Check CPU/RAM once before compiling, run sequentially at low priority, and cap each command at 120 seconds. Done when all three run nonzero tests and pass; report any gated or timed-out command as unverified."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-28T03:14:00Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-28T04:08:10Z",
+          "detail": "3 cmds -j1 --test-threads=1, nice/ionice, 120s cap, rustc 1.100.0. read_health: 7 pass. tools summary filter health: 4 pass (no tests/health.rs; health=filter). cli webui_api --exact health_routes_agree_with_the_tool_answers: 1 pass. Diff only read/health.rs (MATERIALIZED + inline test); no payload/schema/deps. 1st webui_api attempt timed out compiling; warm rerun passed."
+        }
+      ],
+      "updated_at": "2026-12-28T04:08:31Z"
     }
   ],
-  "updated_at": "2026-12-28T03:14:00Z"
+  "updated_at": "2026-12-28T04:08:31Z"
 }
