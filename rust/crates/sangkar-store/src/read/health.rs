@@ -111,8 +111,10 @@ const CENSUS_SQL: &str = concat!(
 const CYCLES_KEY: &str = "reader.health.cycles";
 /// The component list is chosen by `size`/`first_id` and fetched after, so `?1` bounds *components*
 /// rather than rows: a component with forty members is one entry, not forty.
+/// `MATERIALIZED` evaluates the ranked list once; inline, SQLite would recompute the ranking for
+/// every node joined below (36,045,076 VM steps for 1,000 nodes).
 const CYCLES_SQL: &str = concat!(
-    "WITH comp AS (",
+    "WITH comp AS MATERIALIZED (",
     " SELECT m.scc_id AS scc_id, COUNT(*) AS size, MIN(m.node_id) AS first_id",
     " FROM node_metrics m WHERE m.scc_id IS NOT NULL",
     " GROUP BY m.scc_id HAVING MAX(m.in_cycle) = 1",
@@ -254,4 +256,71 @@ pub fn scc_ids(conn: &Conn, ids: &[i64]) -> Result<Vec<(i64, Option<i64>)>, AppE
         SCC_IDS_KEY,
         scc_pair,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::{Connection, StatementStatus, params};
+
+    use super::CYCLES_SQL;
+    use crate::migrate::migrate;
+
+    #[test]
+    fn cycle_query_bounds_sqlite_work() {
+        let mut conn = Connection::open_in_memory().expect("open an in-memory database");
+        migrate(&mut conn).expect("apply the schema");
+
+        conn.execute(
+            "INSERT INTO file (id, path, language, sha256, size, line_count, parse_status,\n                 indexed_generation)\n             VALUES (1, 'src/a.ts', 'rust', ?1, 1, 1000, 'ok', 'g1')",
+            params!["0".repeat(64)],
+        )
+        .expect("insert the file");
+
+        let tx = conn.transaction().expect("begin the fixture transaction");
+        for id in 1..=1000_i64 {
+            let (scc_id, in_cycle, qn) = match id {
+                1 => (1, 1, "src/a.ts::pair_a".to_string()),
+                2 => (1, 1, "src/a.ts::pair_b".to_string()),
+                3 => (2, 1, "src/a.ts::self_loop".to_string()),
+                _ => (id, 0, format!("src/a.ts::solo_{id:04}")),
+            };
+            tx.execute(
+                "INSERT INTO node (id, file_id, kind, name, qn, start_line, end_line)\n                 VALUES (?1, 1, 'function', ?2, ?3, ?4, ?5)",
+                params![id, format!("solo_{id:04}"), qn, id, id + 2],
+            )
+            .expect("insert a node");
+            tx.execute(
+                "INSERT INTO node_metrics (node_id, scc_id, in_cycle) VALUES (?1, ?2, ?3)",
+                params![id, scc_id, in_cycle],
+            )
+            .expect("insert node metrics");
+        }
+        tx.commit().expect("commit the fixture");
+
+        let mut statement = conn.prepare(CYCLES_SQL).expect("prepare CYCLES_SQL");
+        let observed: Vec<(i64, i64, String)> = {
+            let rows = statement
+                .query_map(params![5], |row| {
+                    Ok((row.get("scc_id")?, row.get("size")?, row.get("qn")?))
+                })
+                .expect("run CYCLES_SQL");
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .expect("collect CYCLES_SQL rows")
+        };
+        let vm_steps = statement.get_status(StatementStatus::VmStep);
+
+        assert_eq!(
+            observed,
+            vec![
+                (1, 2, "src/a.ts::pair_a".to_string()),
+                (1, 2, "src/a.ts::pair_b".to_string()),
+                (2, 1, "src/a.ts::self_loop".to_string()),
+            ],
+            "the cyclic pair and self-loop are the selected components, members by qn"
+        );
+        assert!(
+            vm_steps < 1_000_000,
+            "CYCLES_SQL took {vm_steps} VM steps; materialize the ranked components once"
+        );
+    }
 }
