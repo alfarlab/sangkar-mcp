@@ -51,7 +51,7 @@ with it. Delete the stale `.codegraph/` directory after the first index (`.gitig
 |---|---|
 | `cargo fmt --manifest-path rust/Cargo.toml --all --check` | rustfmt over the workspace; `cargo fmt --all` writes |
 | `cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings` | the lint gate: warnings denied, `[workspace.lints]` applied |
-| `cargo test --manifest-path rust/Cargo.toml --workspace` | the whole workspace: 1,324 passed, 0 failed, 1 ignored across 78 suites (measured on the current workspace with `cargo test --locked --workspace`) |
+| `cargo test --manifest-path rust/Cargo.toml --workspace` | the whole workspace: 1,386 passed, 0 failed, 2 ignored across 78 suites (measured on the current workspace with `cargo test --locked --workspace`) |
 | `cargo check --manifest-path rust/Cargo.toml --workspace --all-targets --target x86_64-pc-windows-gnu` | type-check every crate and its tests for Windows without a Windows host; needs the mingw-w64 cross compiler above |
 | `cargo build --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets` | the debug binary with the dashboard embedded; `build.rs` panics if `webui/dist` is missing, so run the npm build first |
 | `npm --prefix webui ci` | install dashboard dependencies from `webui/package-lock.json`; Node `>=22.12.0` |

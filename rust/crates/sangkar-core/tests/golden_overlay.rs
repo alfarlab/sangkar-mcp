@@ -1,10 +1,10 @@
 //! The amendment mechanism, proved on documents small enough to read at a glance.
 //!
-//! The claims the parity harness leans on — a new key lands last, a captured key fails the build
-//! instead of being overwritten, a `replace` moves a site only while it holds the declared `from`, a
-//! `remove` takes out a recorded key only while the capture carries it, and `added_keys` names what
-//! the table has to declare — plus the RFC 6901 spelling and the table reader's refusal to accept a
-//! row that would amend nothing.
+//! The claims the parity harness leans on — a new key lands last or before a named sibling, a
+//! captured key fails the build instead of being overwritten, a `replace` moves a site only while it
+//! holds the declared `from`, a `remove` takes out a recorded key only while the capture carries it,
+//! and `added_keys` names what the table has to declare — plus the RFC 6901 spelling and the table
+//! reader's refusal to accept a row that would amend nothing.
 
 use sangkar_core::golden_overlay::{Amendment, added_keys, amendments_from, apply};
 use serde_json::{Value, json};
@@ -13,6 +13,15 @@ fn amendment(pointer: &str, value: Value) -> Amendment {
     Amendment::Append {
         pointer: pointer.to_owned(),
         value,
+        before: None,
+    }
+}
+
+fn amendment_before(pointer: &str, value: Value, before: &str) -> Amendment {
+    Amendment::Append {
+        pointer: pointer.to_owned(),
+        value,
+        before: Some(before.to_owned()),
     }
 }
 
@@ -33,7 +42,7 @@ fn removal(pointer: &str) -> Amendment {
 /// The pointer and value of a row the table must read as an `append`.
 fn appended(row: &Amendment) -> (&str, &Value) {
     match row {
-        Amendment::Append { pointer, value } => (pointer.as_str(), value),
+        Amendment::Append { pointer, value, .. } => (pointer.as_str(), value),
         Amendment::Replace { pointer, .. } => panic!("{pointer} declares a replace"),
         Amendment::Remove { pointer } => panic!("{pointer} declares a remove"),
     }
@@ -65,6 +74,71 @@ fn apply_appends_an_absent_key_last_in_its_object() {
         serde_json::to_string(&expected).expect("the document is serialisable"),
         r#"{"payload":{"graph":{"nodes":3},"coverage":{"failed":0},"health":{"cached":false}}}"#
     );
+}
+
+#[test]
+fn apply_inserts_an_appended_key_before_a_named_sibling() {
+    let mut expected =
+        json!({"status": "ok", "summary": "s", "read_status": {}, "coverage": {}, "totals": {}});
+    apply(
+        &mut expected,
+        &[amendment_before("/meta", json!({"stale": false}), "totals")],
+    )
+    .expect("totals is a sibling the capture carries");
+
+    assert_eq!(
+        serde_json::to_string(&expected).expect("the document is serialisable"),
+        r#"{"status":"ok","summary":"s","read_status":{},"coverage":{},"meta":{"stale":false},"totals":{}}"#
+    );
+    assert_eq!(
+        expected
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "status",
+            "summary",
+            "read_status",
+            "coverage",
+            "meta",
+            "totals"
+        ]
+    );
+}
+
+#[test]
+fn apply_errors_naming_the_pointer_when_before_names_an_absent_sibling() {
+    let capture = json!({"status": "ok", "totals": {}});
+    let mut expected = capture.clone();
+    let error = apply(
+        &mut expected,
+        &[amendment_before(
+            "/meta",
+            json!({"stale": false}),
+            "missing",
+        )],
+    )
+    .expect_err("the capture carries no missing sibling");
+
+    assert!(error.contains("/meta"), "{error}");
+    assert!(error.contains("missing"), "{error}");
+    assert_eq!(expected, capture, "a refused amendment writes nothing");
+}
+
+#[test]
+fn amendments_from_reads_the_optional_before_sibling() {
+    let table = r#"{
+        "polyglot/impact.json": [
+            {"pointer": "/meta", "value": {"stale": false}, "before": "totals"}
+        ]
+    }"#;
+    let read = amendments_from(table).expect("a well-formed append with before");
+    assert!(matches!(
+        read[0].1[0],
+        Amendment::Append { ref before, .. } if before.as_deref() == Some("totals")
+    ));
 }
 
 #[test]

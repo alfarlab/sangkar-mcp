@@ -12,11 +12,13 @@ generation, and a checkout the daemon may still be building is not one to rebuil
 trust an answer.
 
 Every answer carries `status`, `summary`, `read_status`, `coverage`, `totals`, `truncated`,
-`truncation_reason`, `next` and `payload`. The envelope `status` is the outcome: `ok`, `ambiguous`
-(candidates listed), `not_found`, or `error` and `bootstrapping`, which carry an `error` object. The
-tool `status` is different: it reports what is indexed. Keys absent on the wire mean null or empty.
-A `not_indexed` row ending in `/` is a directory with `count` files: ask `status` with `paths: [dir]`
-for the list.
+`truncation_reason`, `next` and `payload`; `impact` folds `summary`, `read_status` and `coverage`
+into one `meta` object after `status` (`generation`, `stale`, `complete`, `indexed`, `skipped`,
+`failed`, `unresolved_edges`) and keeps the remaining keys. The envelope `status` is the outcome: `ok`,
+`ambiguous` (candidates listed), `not_found`, or `error` and `bootstrapping`, which carry an `error`
+object. The tool `status` is different: it reports what is indexed. Keys absent on the wire mean
+null or empty. A `not_indexed` row ending in `/` is a directory with `count` files: ask `status` with
+`paths: [dir]` for the list.
 
 ## 1. Check freshness and coverage with `status`
 
@@ -48,9 +50,12 @@ short span only.
 
 `impact` defaults to the working-tree diff, so the common call takes no arguments. Run it before you
 edit to see what you are about to break, and again before you merge to see what the reviewer should
-check. Each node carries `hop` and `via`, affected entry points are flagged, and impacted nodes
-that are tested are marked. A `test_gaps` reason is a pointer, not a verdict. Follow a node with
-`trace` or `expand`.
+check. `payload.impacted` groups rows by directory then file basename; each row names the symbol
+after `::` (a `kind: "file"` row omits it) and omits defaults (`kind: "function"`, `hop: 1`,
+`via: "calls"`, `tier: "extracted"`, `tested: false`), so non-default `hop`, `via`, `tier`,
+`tested` and `entry_point: true` stand out. Follow a node with
+`expand(target: <name>, path: <full file path>)` or `trace`. A `test_gaps` reason is a pointer, not a
+verdict.
 
 ## 5. Continue truncated answers with `cursor`, never a bigger `budget`
 

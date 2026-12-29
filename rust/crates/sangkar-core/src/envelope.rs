@@ -3,7 +3,9 @@
 //! Ported from `src/shared/envelope.ts`. Every answer carries the same metadata keys in the same
 //! order — `status`, `summary`, `read_status`, `coverage`, `totals`, `truncated`,
 //! `truncation_reason`, `next`, `next_tools`, `payload` — plus `error`, which is present if and
-//! only if `status` is [`Status::Error`] or [`Status::Bootstrapping`]. Construction goes through
+//! only if `status` is [`Status::Error`] or [`Status::Bootstrapping`]. The wire projection folds
+//! `summary`, `read_status` and `coverage` into one `meta` object for `impact` only. Construction
+//! goes through
 //! [`ok`], [`ambiguous`], [`not_found`], [`fail`] and [`bootstrapping`], so a handler cannot omit
 //! `read_status` or `coverage` by accident, and [`crate::budget::emit`] is the only place a payload
 //! may be cut.
@@ -373,12 +375,20 @@ pub struct Envelope<T> {
 /// The one tool whose wire envelope carries `coverage: null`: its answer makes no coverage claim.
 pub const INDEX_TOOL: &str = "index";
 
+/// The one tool whose wire envelope folds `summary`, `read_status` and `coverage` into `meta`.
+pub const IMPACT_TOOL: &str = "impact";
+
 /// Projects a serialized envelope onto the value every surface puts on the wire, in place.
 ///
 /// Absent means null or empty on the wire: a key whose value says nothing (a null continuation,
 /// an empty skip list) should not cost an agent reading it. The typed [`Envelope`] keeps its
 /// fields for budgeting and recording; CLI JSON, CLI TOON and MCP text all run this one rule so
 /// they cannot disagree. `shift_remove` preserves the order of the remaining keys.
+///
+/// `impact` is the one tool whose wire envelope is reshaped: `summary`, `read_status` and
+/// `coverage` are replaced by one `meta` object directly after `status`, carrying only the
+/// freshness and coverage counts an agent checks. The typed envelope keeps all three for budget
+/// measurement and the webui's typed API.
 pub fn wire_value(value: &mut Value, tool: &str) {
     let Value::Object(fields) = value else {
         return;
@@ -400,6 +410,80 @@ pub fn wire_value(value: &mut Value, tool: &str) {
     {
         coverage.shift_remove("not_indexed");
     }
+    if tool == IMPACT_TOOL {
+        let meta = impact_meta(fields);
+        let previous = std::mem::take(fields);
+        let mut meta = Some(Value::Object(meta));
+        for (key, field) in previous {
+            match key.as_str() {
+                "summary" | "read_status" | "coverage" => {}
+                "status" => {
+                    fields.insert(key, field);
+                    if let Some(meta) = meta.take() {
+                        fields.insert("meta".to_owned(), meta);
+                    }
+                }
+                _ => {
+                    fields.insert(key, field);
+                }
+            }
+        }
+        if let Some(meta) = meta {
+            fields.insert("meta".to_owned(), meta);
+        }
+    }
+}
+
+/// The compact freshness and coverage facts `impact` publishes instead of the three envelope
+/// blocks, in the order the contract names them.
+fn impact_meta(fields: &Map<String, Value>) -> Map<String, Value> {
+    let read_status = fields.get("read_status").and_then(Value::as_object);
+    let coverage = fields.get("coverage").and_then(Value::as_object);
+    let mut meta = Map::new();
+    meta.insert(
+        "generation".to_owned(),
+        Value::String(
+            read_status
+                .and_then(|status| status.get("generation"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+        ),
+    );
+    meta.insert(
+        "stale".to_owned(),
+        Value::Bool(
+            read_status
+                .and_then(|status| status.get("stale"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        ),
+    );
+    if let Some(reason) = read_status
+        .and_then(|status| status.get("stale_reason"))
+        .and_then(Value::as_str)
+    {
+        meta.insert("stale_reason".to_owned(), Value::String(reason.to_owned()));
+    }
+    let count = |key: &str| {
+        coverage
+            .and_then(|coverage| coverage.get(key))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    meta.insert(
+        "complete".to_owned(),
+        Value::Bool(
+            coverage
+                .and_then(|coverage| coverage.get("complete"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        ),
+    );
+    for key in ["indexed", "skipped", "failed", "unresolved_edges"] {
+        meta.insert(key.to_owned(), Value::from(count(key)));
+    }
+    meta
 }
 
 /// Everything a constructor needs that is not the payload.

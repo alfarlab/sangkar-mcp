@@ -1634,7 +1634,16 @@ test('parity: the census, the hub rows and three radii match the tool answers ov
 
   // The one impact answer group 5 needs, asked once for the changed file the radii are measured against.
   const impact = await tool('impact', { paths: [PARITY_CHANGED_FILE], depth: 4 }, `impact ${PARITY_CHANGED_FILE}`);
-  const impacted = new Set(impact.payload.impacted.map(row => String(row.id)));
+  const impacted = new Set();
+  for (const [directory, files] of Object.entries(impact.payload.impacted ?? {})) {
+    for (const [basename, rows] of Object.entries(files)) {
+      const path = directory === './' ? basename : `${directory}${basename}`;
+      for (const row of rows) {
+        const name = row.kind === 'file' ? basename : row.name;
+        impacted.add(`${path}::${name}`);
+      }
+    }
+  }
 
   for (const qn of PARITY_SYMBOLS) {
     // Group 3 — the id the graph routes key on is the id the ranking prints, and the radius and the
@@ -1667,12 +1676,13 @@ test('parity: the census, the hub rows and three radii match the tool answers ov
       expect(incoming.get(String(dependent.id)), `${dependent.qn} edge kind`).toBe(dependent.via);
     }
 
-    // Group 5 — a radius is an answer `impact` already gives: every member is one of its impacted ids,
+    // Group 5 — a radius is an answer `impact` already gives: every member is one of its impacted rows,
     // or it sits on the changed file itself. `impact` seeds the changed file's own symbols, so a
     // `src/main.rs` symbol can be in a radius without the closure reaching it.
     for (const member of blast.dependents.items) {
-      const reached = impacted.has(String(member.id)) || member.path === PARITY_CHANGED_FILE;
-      expect(reached, `${member.qn} (${member.path}) is in ${qn}'s radius but not among impact's impacted ids`)
+      const leaf = member.qn.split('::').pop();
+      const reached = impacted.has(`${member.path}::${leaf}`) || member.path === PARITY_CHANGED_FILE;
+      expect(reached, `${member.qn} (${member.path}) is in ${qn}'s radius but not among impact's impacted rows`)
         .toBe(true);
     }
   }

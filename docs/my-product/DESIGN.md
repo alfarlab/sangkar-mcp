@@ -144,6 +144,12 @@ Hybrid: FTS5/BM25 first, semantic rerank only when an embedding index exists. Ne
 | `budget` | int | 2500 | token budget |
 | `cursor` | string | — | continuation |
 
+`payload.impacted` groups rows by directory then file basename (sorted keys, rows in flat rank
+order); defaults (`kind: "function"`, `hop: 1`, `via: "calls"`, `tier: "extracted"`, `tested:
+false`) are omitted and no row carries an `id`. A row names the symbol part after `::` (omitted on
+the `kind: "file"` row). Follow a row with `expand(target: <name>, path: <full file path>)` or
+`trace`.
+
 **`expand`**
 
 | arg | type | default | meaning |
@@ -181,6 +187,14 @@ One shape for everything. This is the single most important contract in the desi
 | `next` | string | when a truncated answer has a paged list | cursor for `expand` (`summary` `scope: "repo"` has no paged list and mints none) |
 | `suggested_next` / `next_call` | result-specific | when useful | next actions for this result. The static `next_tools` list (historical alias, §0.2) is removed at cutover; its routing moves to the embedded instructions |
 | `error` | object | on failure | `{code, message, hint, retryable}` |
+
+**Wire exception — `impact`.** For `impact` only, the CLI/MCP wire replaces `summary`, `read_status`
+and `coverage` with one `meta` object directly after `status` (`generation`, `stale`,
+`stale_reason?`, `complete`, `indexed`, `skipped`, `failed`, `unresolved_edges`), dropping
+`indexed_at`, `stale_checked_at`, `coverage.tests` and `coverage.not_indexed`. The envelope order is
+`status`, `meta`, `totals`, `truncated`, `truncation_reason?`, `next?`, `payload?`, `error?`. The
+typed `Envelope` and the webui typed API keep the three blocks, and budget/floor measurement runs on
+the typed envelope (`TOOLS-SPEC.md` §1.1, §6).
 
 Rules:
 
@@ -232,7 +246,7 @@ That split is what lets `trace` answer "0 with certainty" vs "0 but 321 unresolv
 
 ### 6.2 Where the census lives
 
-A bare unresolved count is not actionable — most rows in a real graph are a stdlib call the indexer will never bind, not a caller it missed. So every answer that carries an unresolved count also carries its **buckets**, and the bucket set is closed: `builtin_stdlib`, `external_package`, `internal_module`, `dynamic_property_call`, `receiver_type_unknown`, `ambiguous` (declared in `src/shared/domain/unresolved.ts`, in that order, zeros included).
+A bare unresolved count is not actionable — most rows in a real graph are a stdlib call the indexer will never bind, not a caller it missed. So every answer that carries an unresolved count also carries its **buckets**, and the bucket set is closed: `builtin_stdlib`, `external_package`, `internal_module`, `dynamic_property_call`, `receiver_type_unknown`, `ambiguous` (declared in `src/shared/domain/unresolved.ts`, in that order). `summary` and `trace` keep zero buckets; `impact` omits every zero bucket and keeps the non-zero ones in that order.
 
 The census sits in the **payload** — `payload.unresolved` on `status` (`material` by default; `buckets` under `diagnostics`), `payload.unresolved.buckets` on `summary` and `impact`, `payload.unresolved_census` on `trace` (`total`, `material`, all six `buckets`) — not in `coverage`. The envelope's `coverage` object in §5 does not move: same fields, same meaning, `unresolved_edges` still the scope's count. The census is the explanation of that one number, so `total` is copied from `coverage.unresolved_edges` rather than computed a second time: two counts of the same rows cannot disagree, and a reader never has to decide which one to trust.
 
@@ -270,7 +284,7 @@ Cursor properties:
 
 - **Opaque** and signed; carries the generation id, the tool name, a hash of the original arguments, and the pagination position.
 - **Bound**: if the generation advanced or the arguments differ, the cursor is refused with `error.code = "cursor_expired"` and `hint = "re-run the original call"`. (CBM's `next` cursor requires "all other arguments identical" — the same rule, enforced structurally.)
-- **Server-side resumable**: no client-side state, no re-execution of the whole query where avoidable; the cursor addresses a stable ordering.
+- **Server-side resumable**: no client-side state, no re-execution of the whole query where avoidable; the cursor addresses a stable ordering. `impact`'s position counts the impacted rows shown across its grouped file arrays after empty arrays/directories are pruned, never sibling-list or coverage cuts, so a continuation pages the next flat-ranked rows without gaps or repeats.
 - **Non-recursive**: `expand` never returns another `expand` of an `expand` beyond a bounded depth; deep work must re-enter through the original tool.
 
 ---

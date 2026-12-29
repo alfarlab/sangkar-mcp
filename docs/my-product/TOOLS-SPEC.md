@@ -52,7 +52,7 @@ information with no second authority, so consumers must not read `decisive` as c
 | `summary` `dependents_total` | `payload.incoming_edges_total` on `scope: "area"` only (absent in other scopes): the same in-degree sum, not a count of unique callers; gaps are `null`, not `0` |
 | `search` raw BM25 and degree | ranking `detail` only; result order unchanged |
 | `trace` identity node and candidate counters | identity node kept; counters are `totals` (`candidates_total`, `candidates_shown`); not-indexed evidence goes to `coverage`; unresolved rows use the existing filter; material evidence retained |
-| `impact` `drivers` with low or empty level | omitted; medium and high retained |
+| `impact` `drivers` with low or empty level | omitted; medium and high retained as the compact object of §6 |
 | `expand` direct `why` | mode-local; omitted unless it carries value; drift never emits content |
 | `index` payload file counts | `payload.files`: `scanned`, `parsed`, `failed` are numbers when measured and `null` when unknown. `skipped` is not measured today and is absent until it is. A confirmed no-op reports `parsed: 0`, `failed: 0` because no parse ran. |
 | `index` top-level `coverage` | `null` after cutover: `index` makes no coverage claim; use `status` for coverage |
@@ -104,7 +104,7 @@ ranking and risk scoring are unchanged.
 | `trace` | `resolution`, `node`, `in`, `out`, `unresolved_census` (`total`, `material`, all six `buckets`); `totals` `callers_total`, `callees_total`; `candidates_total`, `candidates_shown` only when `status` is `ambiguous`; `payload.unresolved` rows (material rows by default, scoped to the node's span); `cycle: true` on the one item whose edge closes a loop (§3) | `unresolved` filter lists only that bucket's rows | Canonical `node`, `totals` and `coverage` keys. Each unresolved row carries `bucket`. Item rows are `{id, qn, kind, line, hop}` without `file`. The filter and node span narrow the listed rows only, never `unresolved_census` or `coverage`. `cycle` is an edge fact, present only when true. |
 | `summary` | `payload.incoming_edges_total` on `scope: "area"` (renamed from `dependents_total`); `risk.score`, `risk.band`, `risk.drivers`; `test_gaps`; `totals.unresolved_material`; `payload.unresolved.buckets` when unresolved findings exist; `payload.health: { cycles, orphans }`, last (§4) | `detail: "health"` widens `payload.health` to the cycle components and orphan candidates and adds `totals.cycles_total` and `totals.orphans_total` | `incoming_edges_total` (area only) is the in-degree sum, not a unique-caller count. A gap value is `null`, never `0`, when the scope is empty. Human label: "incoming edges". `payload.unresolved` carries no `total` or `material`; the count is `coverage.unresolved_edges`. `payload.health` is the graph's, not the scope's, and it is last on all three scopes. `read_status` uses the same freshness check as `status`; `scope: "repo"` coverage is repository-wide. |
 | `search` | `mode`, `results[]` with `id`, `qn`, `kind`, `file`, `lines`, `signature` (when the grammar gave one); order as ranked | `detail: "ranking"` (absent = `compact`) | Default omits raw BM25 `score`, `degree`, `instability` and `flags`; `ranking` adds all four per result. Result order and tie-breaks are identical in both. A Python file's `module`/`file` twins collapse to one `file` row (module kind kept). An empty result over the whole graph (no `path`) is not absence: `total_relation` stays `gte` unless the §6 `eq` rule holds. |
-| `impact` | `changed`, `impacted`, `unmatched_files`, `risk.score`, `risk.band`; `payload.unresolved.buckets` when unresolved findings exist; `drivers` when `band` is `medium` or `high` and the list is non-empty | none; `drivers` omitted when `band` is `low` or the list is empty | `totals.unresolved_material` kept; `payload.unresolved` carries no `total` or `material`. `risk.score` is the six terms times the cycle and hub factors of §6; no impacted row gains a key for them. `read_status` uses the same freshness check as `status`. |
+| `impact` | `changed`, `impacted` (grouped by directory then file basename; row defaults omitted, no `id`), `risk.score`, `risk.band`, `risk.drivers` (compact object) and `payload.unresolved.buckets` when unresolved findings exist; `unmatched_files` only when non-empty | none; `drivers` omitted when `band` is `low`; `unmatched_files` omitted when empty; zero unresolved buckets omitted | `totals.unresolved_material` kept; `payload.unresolved` carries no `total` or `material`. `risk.score` is the six terms times the cycle and hub factors of §6; no impacted row gains a key for them. On the CLI/MCP wire only, `summary`, `read_status` and `coverage` fold into `meta` after `status` (§1.1); the webui typed API keeps them and uses the same freshness check as `status`. |
 | `expand` | `target`, `what`, `payload`; `window`, `source_drift` for `source` | `why` only when it carries value: a clamp, an inference, an ambiguity or a `not_found` fallback; an explicit successful `what` omits it | `source_drift: true` sets `content: null`; its reason is `read_status.stale_reason`, not `why`. `source_drift` is always present on `source` answers. Outline members carry `name`; `{name, path}` resolves back. |
 
 **Cursor identity (`search`, `trace`, `summary`, `impact`, `expand`; `status` has no cursor).** A cursor binds the generation, the tool
@@ -118,7 +118,9 @@ bytes for `g-<6 hex>`, otherwise a length-prefixed string), the args digest slot
 optional eight-byte repo slot and a canonical unsigned LEB128 position. A typical signed token is
 ~35 characters unbound and ~45 with a repository bound; the 96-bit tag truncation is intentional.
 Version-1 JSON tokens are refused as `cursor_invalid` (no dual reader). A page position counts only the list being paged:
-rows cut from sibling payload lists or from `coverage.not_indexed` do not advance it. `summary`
+rows cut from sibling payload lists or from `coverage.not_indexed` do not advance it. For `impact`, the paged list is the
+flat-ranked impacted rows; the position advances by every row shown across the grouped file arrays after empty arrays and
+directories are pruned, never by sibling-list or coverage cuts. `summary`
 `scope: "repo"` has no paged list, so a truncated repo answer carries `truncated: true` and
 `truncation_reason: "budget"` with no `next`. A non-default
 `detail` (`ranking` on `search`, `health` on `summary`) is part of the hashed arguments and mints a
@@ -184,6 +186,15 @@ alongside their replacements.
 their typed value is `null`, and `coverage.not_indexed` is absent when it is empty. Only those keys
 are dropped: `coverage: null` on `index` stays, and an `error` envelope keeps `error`. The webui API
 keeps the typed shape, with those keys present as `null`/`[]`.
+
+**`impact` wire exception.** For `impact` only, CLI JSON/TOON and MCP text replace `summary`,
+`read_status` and `coverage` with one `meta` object placed directly after `status`. `meta` carries
+`generation` (string), `stale` (bool), `stale_reason` (string, only when present), `complete` (bool),
+and the numbers `indexed`, `skipped`, `failed` and `unresolved_edges`; `indexed_at`,
+`stale_checked_at`, `coverage.tests` and `coverage.not_indexed` are dropped. The rest of the envelope
+keeps its order: `status`, `meta`, `totals`, `truncated`, `truncation_reason?`, `next?`, `payload?`,
+`error?`. The typed `Envelope` — and the webui typed API — still carry `summary`, `read_status` and
+`coverage`, and budget/floor measurement runs on that typed envelope (conservative against the wire).
 
 The block above is the *shape*, written as JSON because that is what a reader can check field by
 field. What is delivered is TOON — the same keys, the same values, the same nesting, spelled in fewer
@@ -255,6 +266,10 @@ cut there reports `truncated: true` / `truncation_reason: "budget"` and mints no
 | `truncated` + `next` | truncation without a continuation is data loss the agent cannot detect. |
 | `next_tools` | historical alias (§0.2), removed at cutover. Routing moves to the embedded instructions; result-specific `suggested_next` and `next_call` stay. Measured: CRG got 43 % of its calls from prompts that hard-coded this chaining. |
 | `summary` | the one field a model can quote directly into its answer without re-serialising anything. |
+
+On `impact`'s wire surfaces these six blocks fold into `status`, `meta` and `totals` (§1.1, §6):
+`meta` carries generation/stale and complete/unresolved_edges, `totals` carries the relation, and the
+human summary is omitted. The facts are the same; only the wire key count is smaller.
 
 **Historical rationale (pre-cutover, not the post-cutover contract). Decision: `read_status` keeps its field set.** Issue #9's item 2 proposed a compact form for the
 common fresh answer, and this is the recorded answer: no. A fresh graph fills the first three members
@@ -674,7 +689,8 @@ only thing it changes is how wide the one `health` block every scope already car
 
 **Freshness and repo coverage.** `summary` on every scope and `impact` take `read_status` from the
 same freshness check as `status`: the generation's working-tree verdict (`stale`, `stale_reason`,
-`stale_checked_at`), not drift from the change set. An uncommitted file whose bytes match the indexed
+`stale_checked_at`), not drift from the change set (`impact`'s wire surfaces expose these as `meta`;
+§1.1). An uncommitted file whose bytes match the indexed
 row is fresh, and an explicit change set does not invent a staleness claim. When that verdict is
 stale, `total_relation` is `gte` and `coverage.complete` is false; the changed-files summary text
 follows the same verdict. `scope: "repo"` assembles coverage repository-wide (no top-level prefix
@@ -828,7 +844,8 @@ detail name is part of the cursor's argument hash.
 - **One shape, three scopes.** The envelope and `read_status`/`coverage` are identical across scopes, so
   the agent parses the same things every time and only `payload` varies. This is the direct lesson from
   CRG's 30 tools with 30 bespoke shapes.
-- **`risk.drivers` as sentences, not a bare number** (`medium` and `high` only; see §0.5). A score of 0.62 is unusable for deciding what to
+- **`risk.drivers` as sentences, not a bare number** (`summary`, `medium` and `high` only; `impact`
+  carries the same facts as a compact object, §6). A score of 0.62 is unusable for deciding what to
   do; "41 dependents" and "2 changed symbols without tests" are actionable, and they are what the agent
   quotes to the user. The arithmetic behind the number — six weighted terms, then the cycle and hub
   factors — is §6's, because one formula serves both tools.
@@ -979,16 +996,25 @@ nine of these and produced a 190-byte answer on a clean tree; the knobs cost mor
 **Freshness.** `impact`'s `read_status` is the same freshness verdict `status` publishes for the
 generation against the working tree (`check_freshness`), not a claim derived from the change set: an
 explicit `paths` set is not stale by construction, and uncommitted bytes the index already holds are
-fresh. A stale verdict keeps `total_relation: "gte"` and `coverage.complete: false`.
+fresh. A stale verdict keeps `total_relation: "gte"` and `coverage.complete: false`. On the wire the
+freshness facts travel in `meta.generation`, `meta.stale` and `meta.stale_reason`;
+`meta.complete` carries `coverage.complete` and `meta.unresolved_edges` carries the scope's count.
 
 ### Example output
 
 ```json
 {
   "status": "ok",
-  "summary": "3 changed files reach 41 nodes in 12 files. 2 entry points affected. 6 of 41 covered by tests.",
-  "read_status": { "generation": "g-7f3a91", "indexed_at": "2026-11-17T13:50:15Z", "stale": true, "stale_checked_at": "2026-11-17T14:02:00Z" },
-  "coverage": { "complete": false, "indexed": 530, "skipped": 0, "failed": 3, "unresolved_edges": 321 },
+  "meta": {
+    "generation": "g-7f3a91",
+    "stale": true,
+    "stale_reason": "3 files changed since index",
+    "complete": false,
+    "indexed": 530,
+    "skipped": 1,
+    "failed": 3,
+    "unresolved_edges": 321
+  },
   "totals": { "impacted_total": 41, "unresolved_material": 188, "total_relation": "gte" },
   "truncated": true,
   "truncation_reason": "budget",
@@ -998,16 +1024,50 @@ fresh. A stale verdict keeps `total_relation: "gte"` and `coverage.complete: fal
       { "path": "src/graph.py", "state": "modified", "symbols": 3, "entry_point": false },
       { "path": "src/legacy.py", "state": "renamed", "from": "src/old_legacy.py", "symbols": 1, "entry_point": false }
     ],
-    "impacted": [
-      { "id": 3233, "qn": "src/postprocessing.py::_resolve_bare_endpoints", "kind": "function", "hop": 1, "via": "calls", "tier": "extracted", "tested": true },
-      { "id": 1180, "qn": "src/cli.py::_handle_build_update", "kind": "function", "hop": 2, "via": "calls", "tier": "inferred", "tested": false, "entry_point": true }
-    ],
+    "impacted": {
+      "src/": {
+        "cli.py": [
+          { "kind": "file", "via": "imports" },
+          { "name": "_handle_build_update", "hop": 2, "tier": "inferred", "entry_point": true }
+        ],
+        "postprocessing.py": [
+          { "name": "_resolve_bare_endpoints", "tested": true }
+        ]
+      }
+    },
     "unmatched_files": [ { "path": "CHANGELOG.md", "reason": "no symbols" } ],
-    "risk": { "score": 0.62, "band": "medium", "drivers": ["2 entry points affected", "6 of 41 impacted nodes tested"] },
-    "unresolved": { "buckets": { "builtin_stdlib": 74, "external_package": 31, "internal_module": 18, "dynamic_property_call": 40, "receiver_type_unknown": 140, "ambiguous": 18 } }
+    "risk": {
+      "score": 0.62,
+      "band": "medium",
+      "drivers": {
+        "dependents": 41,
+        "widest": { "qn": "src/postprocessing.py::GraphStore", "dependents": 41, "instability": 0.5 },
+        "cycle": 4,
+        "changed_symbols": 5,
+        "changed_files": 3,
+        "untested": 2,
+        "entry_points": 1
+      }
+    },
+    "unresolved": { "buckets": { "builtin_stdlib": 74, "external_package": 31, "internal_module": 18, "dynamic_property_call": 40, "receiver_type_unknown": 140 } }
   }
 }
 ```
+
+**Payload shape.** `payload.impacted` nests directory key → file basename → rows: the directory key
+is the path through its last `/` (`src/`, `modules/chat/src/`, or `./` for a bare filename), and
+directory keys and file keys are sorted lexicographically while rows inside a file keep the flat
+ranked order (hop ascending, then id). No row carries an `id`: the grouping names the file and the
+row names the symbol part after the last `::` (omitted on the `kind: "file"` row, which is the file
+node itself). Defaults are omitted — `kind: "function"`, `hop: 1`, `via: "calls"`,
+`tier: "extracted"`, `tested: false` — and `entry_point` appears only when true. `unmatched_files` is
+omitted when there are no unmatched paths, and `unresolved.buckets` keeps only non-zero buckets in
+the canonical order. `risk.drivers` is the compact object shown above (`dependents`,
+`widest: {qn, dependents, instability?}`, `cycle`, `changed_symbols`, `changed_files`, `untested`,
+`entry_points`, `removed`, each gated as in the example), omitted for a `low` band. Follow a row with
+`expand(target: <name>, path: <full file path>)` (the full path is directory plus basename) or
+`trace`; a truncated answer pages the flat-ranked rows through `next`, whose position advances by
+the rows shown across every file array after empty arrays/directories are pruned.
 
 ### `risk`: six weighted terms, then two factors
 
@@ -1043,12 +1103,14 @@ score: `low` below 0.34, `medium` from 0.34, `high` from 0.67, and no critical b
 factors are silent for a change with no cycle in reach and no measured widest instability, which is
 why a score computed before them is unchanged.
 
-The two facts also carry their own sentences in `risk.drivers`, in the declared order. The
-widest-dependant sentence ends `the widest single impact is <qn> with <n> direct dependents
-(instability <i>)` when the instability is measured, and stops after `direct dependents` when it is
-not; a change that reaches a cycle adds `the change reaches <n> symbols inside a dependency cycle`.
-The impacted rows gain no key for either fact: the cycle is a property of the change set, not of one
-row, and a per-row copy would repeat it forty-one times.
+The two facts are also carried in `risk.drivers`, in the declared order. `summary` keeps the domain's
+sentence drivers unchanged; `impact` publishes a compact object built from the same
+`ChangedFacts`/`ImpactedFacts`: `dependents` (always), `widest` (`{qn, dependents, instability?}`
+only when `top_qn` exists and `max_indegree > 0`; `instability` only when measured), `cycle` only
+when any impacted node sits in a cycle (the cycle node count), `changed_symbols` and `changed_files`
+(always), `untested` only when changed symbols > 0 (a `0` still says all tested), `entry_points` and
+`removed` only when non-zero. The impacted rows gain no key for these facts: the cycle is a property
+of the change set, not of one row, and a per-row copy would repeat it forty-one times.
 
 **Worked example.** Take the change the compact example (§4) describes — 41 dependants, 5 changed
 symbols, 2 of them untested, 1 entry point, nothing removed — with the 19 impacted files the compact
@@ -1076,30 +1138,32 @@ set records neither fact. Add them — 4 of those dependants sit inside a cycle,
 | hub factor | `1 + 0.20 × (1 − 0.50) × 0.82` | `1.082` |
 | score | `round2(0.6185 × 1.25 × 1.082)` = `round2(0.836521)` | **`0.84` — high** |
 
-and the drivers become: `41 dependents sit inside the expanded radius`, `the widest single impact is
-<qn> with 41 direct dependents (instability 0.50)`, `the change reaches 4 symbols inside a dependency
-cycle`, `5 changed symbols span 3 files`, `2 changed symbols have no reachable test`, `1 changed
-symbols are entry points`. An instability of `0.05` instead of `0.50` would push the same change to
+and `impact`'s compact `risk.drivers` object becomes `dependents: 41`,
+`widest: { qn: <qn>, dependents: 41, instability: 0.5 }`, `cycle: 4`, `changed_symbols: 5`,
+`changed_files: 3`, `untested: 2`, `entry_points: 1` (`summary` still states the same facts as its
+sentence list). An
+instability of `0.05` instead of `0.50` would push the same change to
 `1 + 0.20 × 0.95 × 0.82 = 1.1558`, and `round2(0.6185 × 1.25 × 1.1558) = 0.89`: the same fan-in, a
 more stable hub, more risk.
 
-The payload above is the design-era illustration — its drivers list has the shape before these
-sentences — and its `risk` block predates the formula: on the facts its own summary and `changed` rows
+The payload above is a design-era illustration — its summary is omitted on the wire by the `impact`
+`meta` exception, and its `risk` block predates the formula: on the facts its own `changed` rows
 state (`41 nodes in 12 files`, 4 changed symbols, 35 untested, 2 entry points) the six terms give
 `0.72`, so read that example for the payload's shape and this table for the arithmetic.
 
 ### Why this output
 
-- **`hop` and `via` per impacted node** — "impacted" is meaningless without "how far" and "through what".
-  Both are one short field each and together they let the agent group by distance in its own summary.
+- **`hop` and `via` per impacted node, defaults omitted** — "impacted" is meaningless without "how
+  far" and "through what"; omitting `1` and `calls` keeps the common case to a name and a file group.
 - **`entry_point: true` flagged inline** — an affected CLI command or HTTP handler is a different
   severity class from an affected helper, and computing that flag at the source is far cheaper than
   making the agent infer it.
 - **`tested` per node rather than a separate gaps list** — impact and coverage are two views of the same
   rows; splitting them doubles the payload and forces the agent to join. `summary` keeps the aggregate
   `test_gaps` because that is the review-oriented view.
-- **`unmatched_files`** — CRG has this and it matters: a changed file with no nodes (docs, config,
-  generated) silently disappears from an impact analysis, and the agent will assume it was analysed.
+- **`unmatched_files` when non-empty** — CRG has this and it matters: a changed file with no nodes
+  (docs, config, generated) silently disappears from an impact analysis, and the agent will assume it
+  was analysed; an empty list is omitted so the common case pays nothing.
 - **`coverage` scoped to the change set, not to the repository** — `skipped` counts the skip rows
   among the changed paths, so a change under `src/` reports `0` while `status` reports `1 skipped of
   12 repo-wide` (§2). The list and the count always describe the same paths; the repository-wide

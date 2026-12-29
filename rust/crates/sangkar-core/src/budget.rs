@@ -92,6 +92,22 @@ impl Drops {
             .map_or(0, |(_, count)| *count)
     }
 
+    /// How many rows left payload arrays under `pointer` (a JSON pointer below `payload`), e.g.
+    /// every file array inside a grouped `impacted` object rather than one flat list.
+    #[must_use]
+    pub fn in_subtree(&self, pointer: &str) -> usize {
+        let prefix = if pointer.ends_with('/') {
+            pointer.to_owned()
+        } else {
+            format!("{pointer}/")
+        };
+        self.slots
+            .iter()
+            .filter(|(key, _)| key == pointer || key.starts_with(&prefix))
+            .map(|(_, count)| *count)
+            .sum()
+    }
+
     /// Every dropped row, payload and coverage together.
     #[must_use]
     pub fn total(&self) -> usize {

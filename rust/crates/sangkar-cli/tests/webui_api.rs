@@ -854,12 +854,23 @@ fn health_routes_agree_with_the_tool_answers() {
         json!({"paths": [HUB_FILE], "depth": 4, "budget": 30_000}),
     );
     assert_eq!(impact["status"], "ok");
-    let impacted: Vec<i64> = impact["payload"]["impacted"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| row["id"].as_i64().unwrap())
-        .collect();
+    let mut impacted: Vec<String> = Vec::new();
+    for (directory, files) in impact["payload"]["impacted"].as_object().unwrap() {
+        for (basename, rows) in files.as_object().unwrap() {
+            let path = if directory == "./" {
+                basename.clone()
+            } else {
+                format!("{directory}{basename}")
+            };
+            for row in rows.as_array().unwrap() {
+                let name = row["name"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| basename.clone());
+                impacted.push(format!("{path}::{name}"));
+            }
+        }
+    }
     let changed: Vec<&str> = impact["payload"]["changed"]
         .as_array()
         .unwrap()
@@ -867,12 +878,11 @@ fn health_routes_agree_with_the_tool_answers() {
         .map(|row| row["path"].as_str().unwrap())
         .collect();
     for dependent in dependents {
-        let id = dependent["id"].as_i64().unwrap();
+        let qn = dependent["qn"].as_str().unwrap();
         let path = dependent["path"].as_str().unwrap();
         assert!(
-            impacted.contains(&id) || changed.contains(&path),
-            "{} depends on the seed but impact neither reached it nor names its path",
-            dependent["qn"]
+            impacted.iter().any(|row| row == qn) || changed.contains(&path),
+            "{qn} depends on the seed but impact neither reached it nor names its path",
         );
     }
 

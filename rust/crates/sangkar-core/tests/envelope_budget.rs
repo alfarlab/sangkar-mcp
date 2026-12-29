@@ -15,7 +15,7 @@ use sangkar_core::cursor::{Cursor, CursorExpectation, CursorPayload, CursorResul
 use sangkar_core::envelope::{
     BootstrappingSpec, Coverage, DEFAULT_BOOTSTRAP_MESSAGE, Envelope, EnvelopeSpec,
     NotIndexedEntry, ReadStatus, Status, TotalRelation, Totals, TruncationReason, ambiguous,
-    bootstrapping, fail, not_found, ok, relation_for, with_payload, with_totals,
+    bootstrapping, fail, not_found, ok, relation_for, wire_value, with_payload, with_totals,
 };
 use sangkar_core::errors::{AppError, ErrorCode};
 
@@ -1015,6 +1015,109 @@ fn a_cursor_bound_to_a_second_repository_cannot_resume_this_ones_page() {
 // ---------------------------------------------------------------------------------------------
 // the envelope contract itself
 // ---------------------------------------------------------------------------------------------
+
+#[test]
+fn impact_wire_value_folds_the_three_envelope_blocks_into_meta_after_status() {
+    let mut value =
+        serde_json::to_value(ok(json!({"changed": []}), base_spec())).expect("serialisable");
+    wire_value(&mut value, "impact");
+
+    assert_eq!(
+        object_keys(&value),
+        ["status", "meta", "totals", "truncated", "payload"]
+    );
+    assert_eq!(
+        object_keys(&value["meta"]),
+        [
+            "generation",
+            "stale",
+            "complete",
+            "indexed",
+            "skipped",
+            "failed",
+            "unresolved_edges",
+        ]
+    );
+    assert_eq!(value["meta"]["generation"], json!("g-7f3a91"));
+    assert_eq!(value["meta"]["stale"], json!(false));
+    assert_eq!(value["meta"]["complete"], json!(true));
+    assert_eq!(value["meta"]["indexed"], json!(530));
+    assert_eq!(value["meta"]["skipped"], json!(0));
+    assert_eq!(value["meta"]["failed"], json!(0));
+    assert_eq!(value["meta"]["unresolved_edges"], json!(0));
+    assert!(value.get("summary").is_none());
+    assert!(value.get("read_status").is_none());
+    assert!(value.get("coverage").is_none());
+
+    // A stale reason travels in `meta`, and the truncation/error keys keep their relative order.
+    let mut stale = base_spec();
+    stale.read_status.stale = true;
+    stale.read_status.stale_reason = Some("root_mismatch".to_owned());
+    let mut value = serde_json::to_value(ok(
+        json!({"changed": []}),
+        stale.with_truncation(TruncationReason::Page, Some("cur".into())),
+    ))
+    .expect("serialisable");
+    wire_value(&mut value, "impact");
+    assert_eq!(
+        object_keys(&value),
+        [
+            "status",
+            "meta",
+            "totals",
+            "truncated",
+            "truncation_reason",
+            "next",
+            "payload"
+        ]
+    );
+    assert_eq!(
+        object_keys(&value["meta"]),
+        [
+            "generation",
+            "stale",
+            "stale_reason",
+            "complete",
+            "indexed",
+            "skipped",
+            "failed",
+            "unresolved_edges",
+        ]
+    );
+    assert_eq!(value["meta"]["stale"], json!(true));
+    assert_eq!(value["meta"]["stale_reason"], json!("root_mismatch"));
+}
+
+#[test]
+fn wire_value_leaves_the_other_tools_envelope_in_place() {
+    let envelope = ok(json!({"results": []}), base_spec());
+    let typed = serde_json::to_value(&envelope).expect("serialisable");
+    let mut status = typed.clone();
+    wire_value(&mut status, "status");
+    let mut summary = typed.clone();
+    wire_value(&mut summary, "summary");
+
+    for value in [status, summary] {
+        assert_eq!(
+            object_keys(&value),
+            [
+                "status",
+                "summary",
+                "read_status",
+                "coverage",
+                "totals",
+                "truncated",
+                "payload",
+            ]
+        );
+        assert!(value.get("meta").is_none());
+        assert_eq!(value["summary"], json!("showing N of M"));
+        assert_eq!(value["read_status"]["generation"], json!("g-7f3a91"));
+        assert!(value["read_status"].get("decisive").is_none());
+        assert_eq!(value["coverage"]["complete"], json!(true));
+        assert!(value["coverage"].get("not_indexed").is_none());
+    }
+}
 
 #[test]
 fn metadata_keys_are_always_present_in_contract_order() {

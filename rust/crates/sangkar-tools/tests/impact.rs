@@ -23,6 +23,7 @@ use sangkar_core::config::load_config;
 use sangkar_core::cursor::Cursor;
 use sangkar_core::envelope::{Envelope, Status, TestCensus, TestCensusEntry, wire_value};
 use sangkar_core::errors::AppError;
+use sangkar_core::golden_overlay::{amendments_from, apply};
 use sangkar_domain::diff::sha256_hex;
 use sangkar_domain::risk::{ChangedFacts, HIGH_FROM, ImpactedFacts, MEDIUM_FROM, RiskScore, score};
 use sangkar_store::read::context::{CursorFacade, Logger, ToolContext};
@@ -730,54 +731,68 @@ fn keys_of(value: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The `id` of every impacted node a page delivered, in payload order.
-fn impacted_ids(envelope: &Envelope<Value>) -> Vec<i64> {
-    payload_of(envelope)["impacted"]
-        .as_array()
-        .expect("an impacted list")
-        .iter()
-        .map(|row| row["id"].as_i64().expect("a node id"))
+/// Every impacted row in the grouped payload, paired with the full file path the directory and
+/// basename keys spell.
+fn impacted_rows(envelope: &Envelope<Value>) -> Vec<(String, Value)> {
+    let Some(directories) = payload_of(envelope)["impacted"].as_object() else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    for (directory, files) in directories {
+        let Some(files) = files.as_object() else {
+            continue;
+        };
+        for (basename, file_rows) in files {
+            let path = if directory == "./" {
+                basename.clone()
+            } else {
+                format!("{directory}{basename}")
+            };
+            let Some(file_rows) = file_rows.as_array() else {
+                continue;
+            };
+            for row in file_rows {
+                rows.push((path.clone(), row.clone()));
+            }
+        }
+    }
+    rows
+}
+
+fn impacted_names(envelope: &Envelope<Value>) -> Vec<String> {
+    impacted_rows(envelope)
+        .into_iter()
+        .filter_map(|(_, row)| row["name"].as_str().map(str::to_owned))
         .collect()
 }
 
 /// The envelope as the capture recorded it, projected through the shared wire rule: the
 /// composition root owns `next_tools` and `read_status.decisive`, and absent means null on the
-/// wire.
+/// wire. `impact` folds its freshness and coverage into `meta`, so no per-run clock survives there.
 fn as_captured(envelope: &Envelope<Value>) -> Value {
     let mut value = serde_json::to_value(envelope).expect("the envelope is JSON");
     wire_value(&mut value, NAME);
-    mask_stale_checked_at(&mut value);
     value
 }
 
-/// `stale_checked_at` is the wall clock `check_freshness` read, so it differs on every run; the
-/// comparison keeps the key and its presence while masking the instant.
-fn mask_stale_checked_at(value: &mut Value) {
-    value["read_status"]["stale_checked_at"] = Value::String("<per-run>".to_owned());
-}
-
-/// The same projection on the captured side, so the comparison is apples to apples.
-fn golden_as_captured(mut captured: Value) -> Value {
-    wire_value(&mut captured, NAME);
-    mask_stale_checked_at(&mut captured);
-    captured
-}
-
-/// One captured golden's envelope, from the golden bank.
-macro_rules! captured {
-    ($name:literal) => {{
-        let golden: Value = serde_json::from_str(include_str!(concat!(
-            "../../../tests/golden/polyglot/",
-            $name
-        )))
-        .expect("the captured golden is JSON");
-        serde_json::from_str(
-            golden["stdout"]
-                .as_str()
-                .expect("the golden's stdout is a string"),
-        )
-        .expect("the golden's stdout is an envelope")
-    }};
+/// One amended golden's expected wire envelope, read from the untouched capture plus the declared
+/// amendment table.
+fn amended_golden(golden_json: &str, label: &str) -> Value {
+    let golden: Value = serde_json::from_str(golden_json).expect("the captured golden is JSON");
+    let mut answer: Value = serde_json::from_str(
+        golden["stdout"]
+            .as_str()
+            .expect("the golden's stdout is a string"),
+    )
+    .expect("the golden's stdout is an envelope");
+    let table = amendments_from(include_str!("../../../tests/golden/amendments.json"))
+        .expect("the amendment table is well formed");
+    let rows = table
+        .iter()
+        .find(|(file, _)| file == label)
+        .map_or(&[][..], |(_, rows)| rows.as_slice());
+    apply(&mut answer, rows).expect("the declared amendments fit the capture");
+    answer
 }
 
 #[test]
@@ -923,30 +938,30 @@ fn an_explicit_change_set_reports_hop_via_and_tier_per_dependant() {
     );
     assert_eq!(
         payload["impacted"],
-        serde_json::json!([
-            {
-                "id": 2,
-                "qn": "src/b.ts::beta",
-                "kind": "function",
-                "hop": 1,
-                "via": "calls",
-                "tier": "extracted",
-                "tested": true
-            },
-            {
-                "id": 3,
-                "qn": "src/c.ts::gamma",
-                "kind": "function",
-                "hop": 2,
-                "via": "references",
-                "tier": "inferred",
-                "tested": false,
-                "entry_point": true
+        serde_json::json!({
+            "src/": {
+                "b.ts": [{"name": "beta", "tested": true}],
+                "c.ts": [{
+                    "name": "gamma",
+                    "hop": 2,
+                    "via": "references",
+                    "tier": "inferred",
+                    "entry_point": true
+                }]
             }
-        ])
+        })
     );
     // Absent, not false: the documented payload only carries the flag when it is true.
-    assert!(payload["impacted"][0].get("entry_point").is_none());
+    assert!(
+        payload["impacted"]["src/"]["b.ts"][0]
+            .get("entry_point")
+            .is_none()
+    );
+    // Defaults are omitted and no row carries an id: the name and file grouping are the identity.
+    let beta = &payload["impacted"]["src/"]["b.ts"][0];
+    for omitted in ["id", "qn", "kind", "hop", "via", "tier"] {
+        assert!(beta.get(omitted).is_none(), "beta carries {omitted}");
+    }
 
     assert_eq!(result.read_status.generation, GENERATION);
     assert_eq!(result.read_status.indexed_at, INDEXED_AT);
@@ -988,6 +1003,49 @@ fn an_explicit_change_set_reports_hop_via_and_tier_per_dependant() {
 }
 
 #[test]
+fn a_bare_filename_groups_under_dot_slash_and_its_file_row_omits_name() {
+    let tree = TempTree::new("bare");
+    let mut fixture = Fixture::new();
+    fixture.file("root.ts", "typescript");
+    fixture.node(1, "root.ts", "function", "alpha");
+    fixture.metrics(1, 0, Some(0), false);
+    fixture.file("lib.ts", "typescript");
+    fixture.node(2, "lib.ts", "file", "lib.ts");
+    fixture.inbound_edge(1, 2, "imports", "extracted");
+    fixture.metrics(2, 1, None, false);
+    fixture.node(3, "lib.ts", "function", "beta");
+    fixture.inbound_edge(1, 3, "calls", "extracted");
+    fixture.metrics(3, 1, None, false);
+    let ctx = context(fixture, tree.path(), NOW_TEST_CLOCK, cursor());
+
+    let result = handle(
+        &ctx,
+        &ImpactArgs {
+            paths: Some(vec!["root.ts".to_owned()]),
+            ..ImpactArgs::default()
+        },
+    );
+    let payload = payload_of(&result);
+    assert_eq!(
+        payload["impacted"],
+        serde_json::json!({
+            "./": {
+                "lib.ts": [
+                    {"kind": "file", "via": "imports"},
+                    {"name": "beta"}
+                ]
+            }
+        })
+    );
+    let file_row = &payload["impacted"]["./"]["lib.ts"][0];
+    assert!(file_row.get("name").is_none(), "a file row carries no name");
+    assert!(
+        file_row.get("id").is_none(),
+        "no impacted row carries an id"
+    );
+}
+
+#[test]
 fn an_unindexed_and_an_empty_path_are_reported_with_their_own_reasons() {
     let tree = TempTree::new("unmatched");
     let mut fixture = Fixture::small();
@@ -1005,7 +1063,7 @@ fn an_unindexed_and_an_empty_path_are_reported_with_their_own_reasons() {
 
     let payload = payload_of(&result);
     assert_eq!(payload["changed"], serde_json::json!([]));
-    assert_eq!(payload["impacted"], serde_json::json!([]));
+    assert_eq!(payload["impacted"], serde_json::json!({}));
     assert_eq!(
         payload["unmatched_files"],
         serde_json::json!([
@@ -1070,11 +1128,16 @@ fn the_risk_band_separates_a_small_change_from_a_large_one() {
             .as_f64()
             .is_some_and(|score| score >= HIGH_FROM)
     );
-    // The band is the formula's, and the drivers name the numbers behind it.
-    assert!(
-        large_payload["risk"]["drivers"][0].as_str().is_some_and(
-            |driver| driver.starts_with("80 dependents sit inside the expanded radius")
-        )
+    // The band is the formula's, and the drivers are the same counts as a compact object.
+    assert_eq!(
+        large_payload["risk"]["drivers"],
+        serde_json::json!({
+            "dependents": 80,
+            "widest": {"qn": "src/caller_00.ts::caller_00", "dependents": 5},
+            "changed_symbols": 20,
+            "changed_files": 1,
+            "untested": 19
+        })
     );
 }
 
@@ -1110,9 +1173,10 @@ fn a_removed_path_appears_in_changed_with_zero_symbols() {
     );
     // Its bytes are gone, so it seeds nothing: walking the graph's surviving rows would invent a
     // blast radius for a deletion.
-    assert_eq!(payload["impacted"], serde_json::json!([]));
-    // A deletion is a changed file the graph can explain, not an unmatched one.
-    assert_eq!(payload["unmatched_files"], serde_json::json!([]));
+    assert_eq!(payload["impacted"], serde_json::json!({}));
+    // A deletion is a changed file the graph can explain, not an unmatched one, so the empty list
+    // is omitted rather than sent.
+    assert!(payload.get("unmatched_files").is_none());
     // The removal stays in the change set, while freshness is the domain check's verdict: a path
     // with no bytes to read is not a changed indexed file, so the answer is fresh.
     assert!(!result.read_status.stale);
@@ -1202,10 +1266,11 @@ fn a_zero_score_renders_as_zero_not_zero_point_zero() {
         "the score must never render as a float zero: {rendered}"
     );
     // The captured answer says exactly this, so the spelling is the golden's and not a preference.
-    assert_eq!(
-        golden_as_captured(captured!("impact.base.json"))["payload"]["risk"]["score"],
-        serde_json::json!(0)
+    let golden = amended_golden(
+        include_str!("../../../tests/golden/polyglot/impact.base.json"),
+        "polyglot/impact.base.json",
     );
+    assert_eq!(golden["payload"]["risk"]["score"], serde_json::json!(0));
 }
 
 #[test]
@@ -1322,8 +1387,21 @@ fn a_truncated_page_continues_where_it_stopped() {
             ..ImpactArgs::default()
         },
     );
-    let all_ids = impacted_ids(&full);
-    assert_eq!(all_ids.len(), 80);
+    let all_ids: Vec<usize> = (0..80).collect();
+    let page_indices = |envelope: &Envelope<Value>| -> Vec<usize> {
+        let mut indices: Vec<usize> = impacted_names(envelope)
+            .iter()
+            .map(|name| {
+                name.strip_prefix("caller_")
+                    .expect("the wide fixture names every caller")
+                    .parse()
+                    .expect("a numeric caller suffix")
+            })
+            .collect();
+        indices.sort_unstable();
+        indices
+    };
+    assert_eq!(page_indices(&full), all_ids);
     assert!(!full.truncated);
 
     // The tightest budget that still cuts is found from the whole answer rather than guessed: below
@@ -1355,7 +1433,7 @@ fn a_truncated_page_continues_where_it_stopped() {
             ..ImpactArgs::default()
         },
     );
-    let first_ids = impacted_ids(&first);
+    let first_ids = page_indices(&first);
     assert!(first.truncated);
     assert_eq!(
         first.truncation_reason,
@@ -1385,11 +1463,15 @@ fn a_truncated_page_continues_where_it_stopped() {
             ..ImpactArgs::default()
         },
     );
-    let resumed_ids = impacted_ids(&resumed);
+    let resumed_ids = page_indices(&resumed);
     assert!(!resumed_ids.is_empty());
     // Page N+1 overlaps page N by nothing, and continues exactly where it stopped.
     assert!(resumed_ids.iter().all(|id| !first_ids.contains(id)));
     assert_eq!(resumed_ids[0], all_ids[first_ids.len()]);
+    assert_eq!(
+        resumed_ids,
+        all_ids[first_ids.len()..first_ids.len() + resumed_ids.len()]
+    );
     assert_eq!(
         resumed.totals.get("impacted_total"),
         Some(&Value::from(80_u64))
@@ -1408,7 +1490,113 @@ fn a_truncated_page_continues_where_it_stopped() {
         },
     );
     assert_eq!(respelled.status, Status::Ok, "{:?}", respelled.error);
-    assert_eq!(impacted_ids(&respelled), resumed_ids);
+    assert_eq!(page_indices(&respelled), resumed_ids);
+}
+
+#[test]
+fn a_small_budget_trims_nested_rows_without_gaps_or_repeats() {
+    // The first file owns flat ranks 0..=2 while the lexicographically first directory owns rank
+    // 3: `emit_paged` trims the nested arrays by size, so a kept-row set can be non-prefix unless
+    // the handler restores the flat-ranked prefix before counting the continuation.
+    let mut fixture = Fixture::new();
+    fixture.file("src/a.ts", "typescript");
+    fixture.node(1, "src/a.ts", "function", "alpha");
+    fixture.metrics(1, 0, Some(0), false);
+    for index in 0..24_i64 {
+        let id = 100 + index;
+        let path = if index <= 2 {
+            "zeta/one.ts"
+        } else {
+            "alpha/two.ts"
+        };
+        if fixture.files.iter().all(|file| file.path != path) {
+            fixture.file(path, "typescript");
+        }
+        fixture.node(id, path, "function", &format!("dep_{index:02}"));
+        fixture.metrics(id, 1, None, false);
+        fixture.inbound_edge(1, id, "calls", "extracted");
+    }
+    let tree = TempTree::new("grouped-trim");
+    let ctx = context(fixture, tree.path(), NOW_PAGE_CLOCK, cursor());
+    let paths = Some(vec!["src/a.ts".to_owned()]);
+    let full = handle(
+        &ctx,
+        &ImpactArgs {
+            paths: paths.clone(),
+            depth: Some(1),
+            budget: Some(20_000),
+            ..ImpactArgs::default()
+        },
+    );
+    assert_eq!(impacted_names(&full).len(), 24);
+
+    let mut budget = budget_floor_of(&full).saturating_sub(1);
+    while budget > 1 {
+        let cut = handle(
+            &ctx,
+            &ImpactArgs {
+                paths: paths.clone(),
+                depth: Some(1),
+                budget: Some(budget),
+                ..ImpactArgs::default()
+            },
+        );
+        if cut.status == Status::Ok && cut.truncated {
+            break;
+        }
+        budget -= 1;
+    }
+    assert!(budget > 1, "a 24-dependant answer must be cuttable");
+
+    let page_indices = |envelope: &Envelope<Value>| -> Vec<usize> {
+        impacted_names(envelope)
+            .iter()
+            .map(|name| {
+                name.strip_prefix("dep_")
+                    .expect("the stagger fixture names every dependant")
+                    .parse()
+                    .expect("a numeric suffix")
+            })
+            .collect()
+    };
+    let mut seen: Vec<usize> = Vec::new();
+    let mut cursor_token: Option<String> = None;
+    for page in 0..24 {
+        let answer = handle(
+            &ctx,
+            &ImpactArgs {
+                paths: paths.clone(),
+                depth: Some(1),
+                budget: Some(budget),
+                cursor: cursor_token.clone(),
+                ..ImpactArgs::default()
+            },
+        );
+        assert_eq!(answer.status, Status::Ok, "page {page}: {:?}", answer.error);
+        let mut indices = page_indices(&answer);
+        indices.sort_unstable();
+        assert!(
+            !indices.is_empty(),
+            "page {page} must show at least one row"
+        );
+        let start = seen.len();
+        assert_eq!(
+            indices,
+            (start..start + indices.len()).collect::<Vec<_>>(),
+            "page {page} must continue the flat ranking with no gap or repeat"
+        );
+        seen.extend(indices);
+        if !answer.truncated {
+            break;
+        }
+        cursor_token = Some(
+            answer
+                .next
+                .clone()
+                .expect("a truncated page mints a cursor"),
+        );
+    }
+    assert_eq!(seen, (0..24).collect::<Vec<_>>());
 }
 
 #[test]
@@ -1432,7 +1620,10 @@ fn the_explicit_change_set_matches_the_captured_answer() {
 
     assert_eq!(
         as_captured(&envelope),
-        golden_as_captured(captured!("impact.json")),
+        amended_golden(
+            include_str!("../../../tests/golden/polyglot/impact.json"),
+            "polyglot/impact.json"
+        ),
         "the explicit change set's envelope is the captured answer"
     );
 }
@@ -1459,7 +1650,10 @@ fn the_empty_change_set_matches_the_captured_answer() {
     // `0.0` if the score were serialised as a bare `f64`.
     assert_eq!(
         as_captured(&envelope),
-        golden_as_captured(captured!("impact.base.json")),
+        amended_golden(
+            include_str!("../../../tests/golden/polyglot/impact.base.json"),
+            "polyglot/impact.base.json"
+        ),
         "the empty change set's envelope is the captured answer"
     );
     assert!(
@@ -1489,17 +1683,12 @@ fn nonempty_unresolved_buckets_are_reported_under_the_buckets_container() {
     );
 
     let payload = payload_of(&result);
-    // One unresolved row in scope, a dynamic property call: every bucket is present, zeros included.
+    // One unresolved row in scope, a dynamic property call: zero buckets are omitted, not sent.
     assert_eq!(
         payload["unresolved"],
         serde_json::json!({
             "buckets": {
-                "builtin_stdlib": 0,
-                "external_package": 0,
-                "internal_module": 0,
-                "dynamic_property_call": 1,
-                "receiver_type_unknown": 0,
-                "ambiguous": 0
+                "dynamic_property_call": 1
             }
         })
     );
@@ -1531,9 +1720,15 @@ fn medium_and_high_bands_keep_their_drivers() {
     let risk = &payload_of(&result)["risk"];
     assert_eq!(risk["band"], serde_json::json!("high"));
     let drivers = risk["drivers"]
-        .as_array()
+        .as_object()
         .expect("a high band keeps drivers");
     assert!(!drivers.is_empty());
+    assert_eq!(drivers["dependents"], serde_json::json!(80));
+    assert_eq!(drivers["changed_symbols"], serde_json::json!(20));
+    assert_eq!(drivers["changed_files"], serde_json::json!(1));
+    // Entry points and removed counts are gated on being non-zero.
+    assert!(drivers.get("entry_points").is_none());
+    assert!(drivers.get("removed").is_none());
 }
 
 /// The score the shared change set earned before the cycle and hub facts existed: the counts the
@@ -1588,16 +1783,20 @@ fn a_change_set_that_reaches_no_cycle_keeps_the_pre_change_score() {
         38,
         "8 changed symbols and 30 dependants, no extra metric read"
     );
-    // The sentences carry the fixture's own counts, and the widest dependant carries no instability:
-    // it has none, so the sentence says nothing rather than "0.00".
+    // The drivers carry the fixture's own counts, and the widest dependant carries no instability:
+    // it has none, so the key is absent rather than 0.
     assert_eq!(
         risk["drivers"],
-        serde_json::json!([
-            "30 dependents sit inside the expanded radius",
-            "the widest single impact is src/caller_00.ts::caller_00 with 5 direct dependents",
-            "8 changed symbols span 1 files",
-            "7 changed symbols have no reachable test"
-        ])
+        serde_json::json!({
+            "dependents": 30,
+            "widest": {
+                "qn": "src/caller_00.ts::caller_00",
+                "dependents": 5
+            },
+            "changed_symbols": 8,
+            "changed_files": 1,
+            "untested": 7
+        })
     );
 }
 
@@ -1640,17 +1839,21 @@ fn a_change_set_that_reaches_a_cycle_reports_the_uplift_and_the_cycle_driver() {
         38,
         "8 changed symbols and 30 dependants, no extra metric read"
     );
-    // The cycle driver names the count, and the widest-dependant sentence carries the instability the
-    // health pass measured for that node, to the two decimals the score itself quotes.
+    // The cycle driver names the count, and the widest never carries a measured instability.
     assert_eq!(
         risk["drivers"],
-        serde_json::json!([
-            "30 dependents sit inside the expanded radius",
-            "the widest single impact is src/caller_00.ts::caller_00 with 6 direct dependents (instability 0.05)",
-            "the change reaches 2 symbols inside a dependency cycle",
-            "8 changed symbols span 1 files",
-            "7 changed symbols have no reachable test"
-        ])
+        serde_json::json!({
+            "dependents": 30,
+            "widest": {
+                "qn": "src/caller_00.ts::caller_00",
+                "dependents": 6,
+                "instability": 1.0_f64 / 21.0
+            },
+            "cycle": 2,
+            "changed_symbols": 8,
+            "changed_files": 1,
+            "untested": 7
+        })
     );
 }
 

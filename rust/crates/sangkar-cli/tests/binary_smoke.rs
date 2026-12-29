@@ -417,9 +417,14 @@ fn every_tool_answers_the_published_graph_with_no_interpreter_on_the_path() {
             "sangkar {tool} answered an error envelope: {}",
             ran.stdout.trim_end()
         );
-        let generation = envelope["read_status"]["generation"]
-            .as_str()
-            .unwrap_or_default();
+        // `impact` folds freshness into its wire `meta` object; every other tool keeps `read_status`.
+        let generation = if tool == "impact" {
+            envelope["meta"]["generation"].as_str().unwrap_or_default()
+        } else {
+            envelope["read_status"]["generation"]
+                .as_str()
+                .unwrap_or_default()
+        };
         assert!(
             !generation.is_empty(),
             "sangkar {tool} answered without a generation, so it read no published graph: {}",

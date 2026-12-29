@@ -47,6 +47,14 @@
 //!   fresh, and an explicit `paths` list does not invent a separate staleness claim.
 //! - **a failed read is an error envelope with the error's own code**, never `not_found`: a failed
 //!   read is not an absence claim.
+//! - **rows are grouped and defaults omitted.** `impacted` nests under directory then file basename
+//!   so a file path is spelled once per group, and the row keeps only its leaf `name` (omitted on a
+//!   `file` row), non-default `kind`/`hop`/`via`/`tier`, `tested: true` and `entry_point: true`. No
+//!   row needs an id: a follow-up names the leaf and the full path (`directory + basename`).
+//! - **a grouped page is still a flat-ranked prefix.** `emit_paged` trims the nested arrays
+//!   independently; the handler prunes empty arrays/directories and restores the flat-ranked prefix
+//!   before counting shown rows, so the cursor advances by rows actually shown and never skips or
+//!   repeats a row.
 //!
 //! Two porting decisions are visible in the code:
 //!
@@ -192,21 +200,73 @@ impl fmt::Display for RiskValue {
     }
 }
 
-/// The score, its band and the sentences that justify it. A number without a driver list makes every
-/// reader invent thresholds, so the three always travel together.
+/// The widest single impact behind the hub factor, as numbers rather than a sentence.
+#[derive(Clone, Debug, Serialize)]
+struct RiskWidest {
+    qn: String,
+    dependents: u64,
+    /// Present only when the health pass measured the node's coupling.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instability: Option<f64>,
+}
+
+/// The compact drivers built from the same facts the score was computed from.
+#[derive(Clone, Debug, Serialize)]
+struct RiskDrivers {
+    dependents: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    widest: Option<RiskWidest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cycle: Option<u64>,
+    changed_symbols: u64,
+    changed_files: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    untested: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entry_points: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    removed: Option<u64>,
+}
+
+impl RiskDrivers {
+    fn of(changed: &ChangedFacts, impacted: &ImpactedFacts) -> Self {
+        let widest = impacted
+            .top_qn
+            .as_ref()
+            .filter(|_| impacted.max_indegree > 0)
+            .map(|qn| RiskWidest {
+                qn: qn.clone(),
+                dependents: count(impacted.max_indegree),
+                instability: impacted.widest_instability,
+            });
+        Self {
+            dependents: count(impacted.nodes),
+            widest,
+            cycle: impacted.in_cycle.then(|| count(impacted.cycle_nodes)),
+            changed_symbols: count(changed.symbols),
+            changed_files: count(changed.files),
+            untested: (changed.symbols > 0).then(|| count(changed.untested)),
+            entry_points: (changed.entry_points > 0).then(|| count(changed.entry_points)),
+            removed: (changed.removed > 0).then(|| count(changed.removed)),
+        }
+    }
+}
+
+/// The score, its band and the compact facts that justify it. A number without its drivers makes
+/// every reader invent thresholds, so the three always travel together.
 #[derive(Clone, Debug, Serialize)]
 struct RiskPayload {
     score: RiskValue,
     band: &'static str,
     /// Present for medium and high bands only; a low-band or empty driver list is omitted.
     #[serde(skip_serializing_if = "Option::is_none")]
-    drivers: Option<Vec<String>>,
+    drivers: Option<RiskDrivers>,
 }
 
 impl RiskPayload {
-    fn of(risk: &RiskScore) -> Self {
-        let drivers =
-            (risk.band != RiskBand::Low && !risk.drivers.is_empty()).then(|| risk.drivers.clone());
+    fn of(risk: &RiskScore, changed: &ChangedFacts, impacted: &ImpactedFacts) -> Self {
+        let drivers = (risk.band != RiskBand::Low && !risk.drivers.is_empty())
+            .then(|| RiskDrivers::of(changed, impacted));
         Self {
             score: RiskValue::from_f64(risk.score),
             band: risk.band.as_str(),
@@ -264,22 +324,51 @@ struct ChangedFileRow {
     entry_point: bool,
 }
 
+/// The schema defaults an impacted row omits when it carries them: the file grouping already names
+/// the file, so the common call reach is cheap to spell.
+const DEFAULT_KIND: &str = "function";
+const DEFAULT_HOP: u8 = 1;
+const DEFAULT_VIA: &str = "calls";
+const DEFAULT_TIER: &str = "extracted";
+
 /// One dependant of the change set, with how it was reached and whether a test covers it.
+/// Defaults are omitted on the wire; the file grouping carries the path and the file itself.
 #[derive(Clone, Debug, Serialize)]
 struct ImpactedNodeRow {
-    id: i64,
-    qn: String,
-    kind: String,
-    hop: u8,
+    /// The symbol part after the last `::`; absent on a `file` row, which is the file node itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hop: Option<u8>,
     /// The edge kind that first reached this node: `calls`, `imports`, `inherits`, …
-    via: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    via: Option<String>,
     /// `extracted` | `inferred` | … — extracted facts outrank inferred ones in reviews.
-    tier: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tier: Option<String>,
     /// A test is reachable at `metrics.tested_depth`, at whatever depth.
+    #[serde(skip_serializing_if = "is_false")]
     tested: bool,
     /// Present only when true, as the documented payload shows it.
     #[serde(skip_serializing_if = "Option::is_none")]
     entry_point: Option<bool>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+/// One impacted row with the file it lives in, kept only until the grouped payload is built.
+#[derive(Clone, Debug)]
+struct ImpactedEntry {
+    file: String,
+    row: ImpactedNodeRow,
 }
 
 /// One changed path that produced nothing, with the reason it produced nothing.
@@ -289,16 +378,21 @@ struct UnmatchedFileRow {
     reason: ImpactUnmatchedReason,
 }
 
-/// The six counts of the closed taxonomy, every bucket present at zero rather than omitted: a client
-/// reads this block by key, and an absent `ambiguous: 0` would read as "not asked". The order is
-/// [`UNRESOLVED_BUCKETS`]'s, which is declaration order here.
+/// The six counts of the closed taxonomy, with zero buckets omitted and the remaining ones kept in
+/// [`UNRESOLVED_BUCKETS`]'s declaration order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 struct UnresolvedBuckets {
+    #[serde(skip_serializing_if = "is_zero")]
     builtin_stdlib: u64,
+    #[serde(skip_serializing_if = "is_zero")]
     external_package: u64,
+    #[serde(skip_serializing_if = "is_zero")]
     internal_module: u64,
+    #[serde(skip_serializing_if = "is_zero")]
     dynamic_property_call: u64,
+    #[serde(skip_serializing_if = "is_zero")]
     receiver_type_unknown: u64,
+    #[serde(skip_serializing_if = "is_zero")]
     ambiguous: u64,
 }
 
@@ -322,17 +416,44 @@ struct UnresolvedPayload {
     buckets: UnresolvedBuckets,
 }
 
-/// The payload `TOOLS-SPEC.md` §6 documents, and no other key.
+/// The payload `TOOLS-SPEC.md` §6 documents, and no other key: impacted rows nest under directory
+/// then file basename so an agent reads less path prefix per row.
 #[derive(Clone, Debug, Serialize)]
 struct ImpactPayload {
     changed: Vec<ChangedFileRow>,
-    impacted: Vec<ImpactedNodeRow>,
+    impacted: BTreeMap<String, BTreeMap<String, Vec<ImpactedNodeRow>>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     unmatched_files: Vec<UnmatchedFileRow>,
     risk: RiskPayload,
     /// Absent when the change scope has no unresolved rows; the counts of the total live in
     /// `coverage.unresolved_edges` and `totals.unresolved_material`.
     #[serde(skip_serializing_if = "Option::is_none")]
     unresolved: Option<UnresolvedPayload>,
+}
+
+/// Splits a repository-relative path into its directory key (through the last `/`, or `./`) and
+/// basename.
+fn split_file_path(path: &str) -> (String, String) {
+    match path.rsplit_once('/') {
+        Some((directory, basename)) => (format!("{directory}/"), basename.to_owned()),
+        None => ("./".to_owned(), path.to_owned()),
+    }
+}
+
+fn group_impacted(
+    entries: &[ImpactedEntry],
+) -> BTreeMap<String, BTreeMap<String, Vec<ImpactedNodeRow>>> {
+    let mut grouped: BTreeMap<String, BTreeMap<String, Vec<ImpactedNodeRow>>> = BTreeMap::new();
+    for entry in entries {
+        let (directory, basename) = split_file_path(&entry.file);
+        grouped
+            .entry(directory)
+            .or_default()
+            .entry(basename)
+            .or_default()
+            .push(entry.row.clone());
+    }
+    grouped
 }
 
 /// One visited node before its metrics are attached; `file` is for counting, not for the payload.
@@ -886,7 +1007,7 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
     // One inbound walk from every changed node.
     let ordered = collect_candidates(ctx.reader.as_ref(), &seeds, depth)?;
 
-    let mut impacted: Vec<ImpactedNodeRow> = Vec::with_capacity(ordered.len());
+    let mut impacted: Vec<ImpactedEntry> = Vec::with_capacity(ordered.len());
     let mut impacted_files: HashSet<String> = HashSet::new();
     let mut tested_count: usize = 0;
     let mut impacted_entry_points: usize = 0;
@@ -909,15 +1030,22 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
         if tested {
             tested_count += 1;
         }
-        impacted.push(ImpactedNodeRow {
-            id: candidate.id,
-            qn: candidate.qn.clone(),
-            kind: candidate.kind.clone(),
-            hop: candidate.hop,
-            via: candidate.via.clone(),
-            tier: candidate.tier.clone(),
+        let leaf = candidate
+            .qn
+            .rsplit_once("::")
+            .map_or(candidate.qn.as_str(), |(_, name)| name);
+        let row = ImpactedNodeRow {
+            name: (candidate.kind != "file").then(|| leaf.to_owned()),
+            kind: (candidate.kind != DEFAULT_KIND).then(|| candidate.kind.clone()),
+            hop: (candidate.hop != DEFAULT_HOP).then_some(candidate.hop),
+            via: (candidate.via != DEFAULT_VIA).then(|| candidate.via.clone()),
+            tier: (candidate.tier != DEFAULT_TIER).then(|| candidate.tier.clone()),
             tested,
             entry_point: entry.then_some(true),
+        };
+        impacted.push(ImpactedEntry {
+            file: candidate.file.clone(),
+            row,
         });
         impacted_files.insert(candidate.file.clone());
         let in_degree = in_degree_of(metrics.as_ref());
@@ -930,24 +1058,23 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
         }
     }
 
-    let risk = score(
-        &ChangedFacts {
-            symbols: changed_symbols,
-            files: changed.len(),
-            entry_points: changed_entry_points,
-            untested: changed_untested,
-            removed,
-        },
-        &ImpactedFacts {
-            nodes: impacted.len(),
-            files: impacted_files.len(),
-            max_indegree,
-            top_qn,
-            widest_instability,
-            cycle_nodes,
-            in_cycle: cycle_nodes > 0,
-        },
-    );
+    let changed_facts = ChangedFacts {
+        symbols: changed_symbols,
+        files: changed.len(),
+        entry_points: changed_entry_points,
+        untested: changed_untested,
+        removed,
+    };
+    let impacted_facts = ImpactedFacts {
+        nodes: impacted.len(),
+        files: impacted_files.len(),
+        max_indegree,
+        top_qn: top_qn.clone(),
+        widest_instability,
+        cycle_nodes,
+        in_cycle: cycle_nodes > 0,
+    };
+    let risk = score(&changed_facts, &impacted_facts);
 
     // The change scope's own coverage: a changed file with an unresolved call site is why the total
     // can only be a lower bound, and `assemble` is the module that decides that.
@@ -984,7 +1111,7 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
         unmatched: unmatched.len(),
     });
 
-    let page: Vec<ImpactedNodeRow> = impacted
+    let page: Vec<ImpactedEntry> = impacted
         .iter()
         .skip(usize::try_from(start).unwrap_or(usize::MAX))
         .cloned()
@@ -992,9 +1119,9 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
     let page_length = page.len();
     let payload = ImpactPayload {
         changed,
-        impacted: page,
+        impacted: group_impacted(&page),
         unmatched_files: unmatched.into_values().collect(),
-        risk: RiskPayload::of(&risk),
+        risk: RiskPayload::of(&risk, &changed_facts, &impacted_facts),
         unresolved,
     };
     let payload = serde_json::to_value(&payload).map_err(|error| {
@@ -1008,10 +1135,10 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
         .with_next_tools(NEXT_TOOLS);
     let envelope = ok(payload, spec);
 
-    // `emit_paged` is the only place a payload is cut, and the continuation advances by this
-    // list's own drops: trimming a nested array inside a kept row must not skip later rows.
+    // `emit_paged` trims the nested arrays inside the grouped payload, and the continuation
+    // advances by the impacted rows that actually leave, never by sibling-list or coverage drops.
     let minted = emit_paged(envelope, budget, |drops| {
-        let dropped = count(drops.in_slot("/impacted"));
+        let dropped = count(drops.in_subtree("/impacted"));
         let shown = count(page_length).saturating_sub(dropped);
         ctx.cursor.sign(&CursorPayload {
             generation: generation.clone(),
@@ -1045,6 +1172,13 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
         }
     };
 
+    // A truncated grouped payload can keep rows from later files while dropping earlier ones:
+    // restore a flat-ranked prefix so the count of rows shown is also the cursor advance, and no
+    // page boundary can skip or repeat a row. Empty file arrays and directories are pruned first.
+    if emitted.truncated {
+        restore_grouped_prefix(&mut emitted, &page, budget);
+    }
+
     // Below the floor this answer needs, `emit` returns it untouched: an impact report many times
     // the allowance is not an answer to the budget, so the refusal names the floor to raise to.
     let floor = budget_floor_of(&emitted);
@@ -1070,17 +1204,9 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
         return Ok(emitted);
     }
 
-    // `emit_paged` dropped items and minted a cursor from this list's drops. The continuation that is
-    // true for *this* list is the offset of the row after the last one actually shown, so it is
-    // restated from the payload `emit_paged` returned; `next` and `summary` are the two contract
-    // fields defined as "derived from the truncation", and nothing about the size decision is
-    // re-done here.
-    let shown = emitted
-        .payload
-        .as_ref()
-        .and_then(|payload| payload.get("impacted"))
-        .and_then(serde_json::Value::as_array)
-        .map_or(0, Vec::len);
+    // The continuation is the offset after the last row actually shown in the grouped payload;
+    // `next` and `summary` are the two contract fields defined as "derived from the truncation".
+    let shown = emitted.payload.as_ref().map_or(0, count_grouped_rows);
     emitted.summary = page_summary(&summary, start, shown, impacted.len(), true);
     emitted.next = Some(ctx.cursor.sign(&CursorPayload {
         generation: generation.clone(),
@@ -1089,6 +1215,78 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
         position: start.saturating_add(count(shown)),
     }));
     Ok(emitted)
+}
+
+/// Prunes empty file arrays and directories from the nested `impacted` object and returns the number
+/// of rows left in it.
+fn prune_empty_grouped(payload: &mut Value) -> usize {
+    let Some(impacted) = payload.get_mut("impacted").and_then(Value::as_object_mut) else {
+        return 0;
+    };
+    let mut rows = 0_usize;
+    let directories: Vec<String> = impacted.keys().cloned().collect();
+    for directory in directories {
+        let mut drop_directory = false;
+        if let Some(Value::Object(files)) = impacted.get_mut(&directory) {
+            let basenames: Vec<String> = files.keys().cloned().collect();
+            for basename in basenames {
+                let empty = match files.get(&basename).and_then(Value::as_array) {
+                    Some(file_rows) => {
+                        rows += file_rows.len();
+                        file_rows.is_empty()
+                    }
+                    None => false,
+                };
+                if empty {
+                    files.shift_remove(&basename);
+                }
+            }
+            drop_directory = files.is_empty();
+        }
+        if drop_directory {
+            impacted.shift_remove(&directory);
+        }
+    }
+    rows
+}
+
+/// The row count of the nested `impacted` object without mutating it.
+fn count_grouped_rows(payload: &Value) -> usize {
+    payload
+        .get("impacted")
+        .and_then(Value::as_object)
+        .map_or(0, |directories| {
+            directories
+                .values()
+                .filter_map(Value::as_object)
+                .flat_map(|files| files.values())
+                .filter_map(Value::as_array)
+                .map(Vec::len)
+                .sum()
+        })
+}
+
+/// Replaces the emitted nested rows with the flat-ranked prefix of the same row count, reducing
+/// the count until the prefix fits the budget. This keeps the cursor position equal to a prefix
+/// length, so continuation cannot skip a row the nested trim happened to drop or repeat one it kept
+/// out of order.
+fn restore_grouped_prefix(emitted: &mut Envelope<Value>, page: &[ImpactedEntry], budget: u64) {
+    let shown = emitted.payload.as_mut().map_or(0, prune_empty_grouped);
+    if page.is_empty() {
+        return;
+    }
+    let mut target = shown.min(page.len()).max(1);
+    loop {
+        if let Some(payload) = emitted.payload.as_mut().and_then(Value::as_object_mut) {
+            let grouped = group_impacted(&page[..target]);
+            let value = serde_json::to_value(grouped).unwrap_or(Value::Null);
+            payload.insert("impacted".to_owned(), value);
+        }
+        if target <= 1 || budget_floor_of(emitted) <= budget {
+            return;
+        }
+        target -= 1;
+    }
 }
 
 /// `metrics.is_entry`, with an unmeasured node counted as not an entry point: the flag is a

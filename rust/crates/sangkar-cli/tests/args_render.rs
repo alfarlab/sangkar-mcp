@@ -1479,6 +1479,33 @@ fn as_wire<T: Serialize>(envelope: &Envelope<T>, tool: &str) -> Value {
     {
         coverage.shift_remove("not_indexed");
     }
+    if tool == "impact" {
+        let read_status = fields["read_status"].as_object().expect("read_status");
+        let coverage = fields["coverage"].as_object().expect("coverage");
+        let mut meta = serde_json::Map::new();
+        meta.insert("generation".to_owned(), read_status["generation"].clone());
+        meta.insert("stale".to_owned(), read_status["stale"].clone());
+        if let Some(reason) = read_status.get("stale_reason") {
+            meta.insert("stale_reason".to_owned(), reason.clone());
+        }
+        meta.insert("complete".to_owned(), coverage["complete"].clone());
+        for key in ["indexed", "skipped", "failed", "unresolved_edges"] {
+            meta.insert(key.to_owned(), coverage[key].clone());
+        }
+        let previous = std::mem::take(fields);
+        for (key, value) in previous {
+            match key.as_str() {
+                "summary" | "read_status" | "coverage" => {}
+                "status" => {
+                    fields.insert(key, value);
+                    fields.insert("meta".to_owned(), Value::Object(meta.clone()));
+                }
+                _ => {
+                    fields.insert(key, value);
+                }
+            }
+        }
+    }
     wire
 }
 
@@ -1922,6 +1949,49 @@ fn the_projection_keeps_the_envelope_key_order_without_the_withdrawn_keys() {
         assert!(wire.get("truncation_reason").is_none(), "{tool}");
         assert!(wire.get("next").is_none(), "{tool}");
     }
+}
+
+#[test]
+fn impact_wire_folds_summary_read_status_and_coverage_into_meta_after_status() {
+    let envelope = status_envelope();
+    let wire = as_wire(&envelope, "impact");
+    assert_eq!(
+        key_order(&wire),
+        ["status", "meta", "totals", "truncated", "payload"]
+    );
+    assert_eq!(
+        key_order(&wire["meta"]),
+        [
+            "generation",
+            "stale",
+            "complete",
+            "indexed",
+            "skipped",
+            "failed",
+            "unresolved_edges",
+        ]
+    );
+    for form in [
+        render_json(&envelope, "impact").expect("JSON"),
+        render_toon(&envelope, "impact").expect("TOON"),
+    ] {
+        let value: Value = if form.ends_with('\n') && form.starts_with('{') {
+            serde_json::from_str(body_of(&form)).expect("JSON")
+        } else {
+            decoded(&form)
+        };
+        assert_eq!(value, wire);
+    }
+    assert_eq!(
+        decoded(&render_toon(&envelope, "status").expect("TOON"))["status"],
+        json!("ok"),
+        "the other tools keep their envelope"
+    );
+    assert!(
+        decoded(&render_toon(&envelope, "status").expect("TOON"))
+            .get("meta")
+            .is_none()
+    );
 }
 
 #[test]

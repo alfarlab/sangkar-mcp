@@ -22,8 +22,9 @@
 //! - a `remove` row's key must be present: a field this build no longer emits is declared per site so
 //!   the missing key is expected, and a capture that never carried it fails rather than passing
 //!   silently;
-//! - a new key lands last in its object, because this serialiser (`preserve_order`) appends what it
-//!   has just been given, and the byte assertion compares positions as well as values;
+//! - a new key lands last in its object unless the row names a `before` sibling, because this
+//!   serialiser (`preserve_order`) appends what it has just been given, and the byte assertion
+//!   compares positions as well as values; a `before` sibling that the capture lacks fails loudly;
 //! - [`added_keys`] lists what the table has to declare: the dotted paths a run's answer carries
 //!   that its golden does not.
 
@@ -41,8 +42,14 @@ use serde_json::{Map, Value};
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Amendment {
-    /// A key the capture does not carry, appended last in its object with this value.
-    Append { pointer: String, value: Value },
+    /// A key the capture does not carry, appended last in its object with this value — or
+    /// immediately before the named sibling when `before` is set.
+    Append {
+        pointer: String,
+        value: Value,
+        #[serde(default)]
+        before: Option<String>,
+    },
     /// A value the capture does carry, which this build answers differently: moved from `from` to
     /// `to`, and only while the capture holds exactly `from`.
     Replace {
@@ -107,7 +114,8 @@ pub fn amendments_from(text: &str) -> Result<Vec<(String, Vec<Amendment>)>, Stri
                     let amendment: Amendment = serde_json::from_value(row).map_err(|error| {
                         format!(
                             "{file} entry {index}: an amendment is {{\"pointer\", \"value\"}} \
-                             (append), {{\"pointer\", \"from\", \"to\"}} (replace) or \
+                             or {{\"pointer\", \"value\", \"before\"}} (append), \
+                             {{\"pointer\", \"from\", \"to\"}} (replace) or \
                              {{\"pointer\"}} (remove): {error}"
                         )
                     })?;
@@ -125,7 +133,9 @@ pub fn amendments_from(text: &str) -> Result<Vec<(String, Vec<Amendment>)>, Stri
 ///
 /// An `append` creates a parent the capture does not carry yet as an empty object, so its pointer
 /// names a site whether or not the golden reaches it today; the key itself must be absent, and a
-/// site that already carries it is an error rather than a replacement. A `replace` names an existing
+/// site that already carries it is an error rather than a replacement. When the row names a
+/// `before` sibling, the new key is inserted immediately before it and a capture without that
+/// sibling fails loudly. A `replace` names an existing
 /// site and moves it, but only while that site holds exactly `from`. A `remove` names an existing
 /// key and takes it out of its object; a capture that no longer carries the key fails loudly.
 ///
@@ -138,7 +148,11 @@ pub fn amendments_from(text: &str) -> Result<Vec<(String, Vec<Amendment>)>, Stri
 pub fn apply(expected: &mut Value, amendments: &[Amendment]) -> Result<(), String> {
     for amendment in amendments {
         match amendment {
-            Amendment::Append { pointer, value } => append(expected, pointer, value)?,
+            Amendment::Append {
+                pointer,
+                value,
+                before,
+            } => append(expected, pointer, value, before.as_deref())?,
             Amendment::Replace { pointer, from, to } => replace(expected, pointer, from, to)?,
             Amendment::Remove { pointer } => remove(expected, pointer)?,
         }
@@ -146,15 +160,20 @@ pub fn apply(expected: &mut Value, amendments: &[Amendment]) -> Result<(), Strin
     Ok(())
 }
 
-/// Appends `value` at the key `pointer` names, last in that object.
-fn append(expected: &mut Value, pointer: &str, value: &Value) -> Result<(), String> {
+/// Appends `value` at the key `pointer` names, last in that object or immediately before `before`.
+fn append(
+    expected: &mut Value,
+    pointer: &str,
+    value: &Value,
+    before: Option<&str>,
+) -> Result<(), String> {
     let mut tokens = pointer_tokens(pointer)?;
     let Some(key) = tokens.pop() else {
         return Err(format!(
             "{pointer:?} names the whole document; an amendment names one site inside it"
         ));
     };
-    insert(expected, &tokens, &key, pointer, value)
+    insert(expected, &tokens, &key, pointer, value, before)
 }
 
 /// Moves the value `pointer` names from `from` to `to`, refusing unless the capture holds `from`.
@@ -255,6 +274,7 @@ fn insert(
     key: &str,
     pointer: &str,
     value: &Value,
+    before: Option<&str>,
 ) -> Result<(), String> {
     let Value::Object(object) = site else {
         return Err(format!(
@@ -269,18 +289,43 @@ fn insert(
                     "the capture already carries {key:?} at {pointer}; the overlay would hide drift"
                 ));
             }
-            object.insert(key.to_owned(), value.clone());
+            if let Some(sibling) = before {
+                if !object.contains_key(sibling) {
+                    return Err(format!(
+                        "{pointer} appends before {sibling:?}, but the capture carries no such sibling"
+                    ));
+                }
+                let previous = std::mem::take(object);
+                for (existing, held) in previous {
+                    if existing == sibling {
+                        object.insert(key.to_owned(), value.clone());
+                    }
+                    object.insert(existing, held);
+                }
+            } else {
+                object.insert(key.to_owned(), value.clone());
+            }
             Ok(())
         }
-        [segment, rest @ ..] => insert(
-            object
-                .entry(segment.clone())
-                .or_insert_with(|| Value::Object(Map::new())),
-            rest,
-            key,
-            pointer,
-            value,
-        ),
+        [segment, rest @ ..] => {
+            if let Some(sibling) = before
+                && !object.contains_key(segment)
+            {
+                return Err(format!(
+                    "{pointer} appends before {sibling:?}, but the capture carries no such sibling"
+                ));
+            }
+            insert(
+                object
+                    .entry(segment.clone())
+                    .or_insert_with(|| Value::Object(Map::new())),
+                rest,
+                key,
+                pointer,
+                value,
+                before,
+            )
+        }
     }
 }
 

@@ -31,5 +31,71 @@
         { "language": "go", "files": 1 }
       ]
     }
+  ],
+  "broken/impact.json": [
+    {"pointer": "/summary"},
+    {"pointer": "/read_status"},
+    {"pointer": "/coverage"},
+    {"pointer": "/meta", "value": {"generation": "g-691788", "stale": false, "complete": false, "indexed": 0, "skipped": 0, "failed": 0, "unresolved_edges": 0}, "before": "totals"},
+    {"pointer": "/payload", "from": {"changed": [], "impacted": [], "unmatched_files": [{"path": "src/chain.ts", "reason": "not_indexed"}], "risk": {"score": 0, "band": "low"}}, "to": {"changed": [], "impacted": {}, "unmatched_files": [{"path": "src/chain.ts", "reason": "not_indexed"}], "risk": {"score": 0, "band": "low"}}}
+  ],
+  "broken/impact.base.json": [
+    {"pointer": "/summary"},
+    {"pointer": "/read_status"},
+    {"pointer": "/coverage"},
+    {"pointer": "/meta", "value": {"generation": "g-691788", "stale": false, "complete": false, "indexed": 0, "skipped": 0, "failed": 0, "unresolved_edges": 0}, "before": "totals"},
+    {"pointer": "/payload", "from": {"changed": [], "impacted": [], "unmatched_files": [], "risk": {"score": 0, "band": "low"}}, "to": {"changed": [], "impacted": {}, "risk": {"score": 0, "band": "low"}}}
+  ],
+  "broken/impact.page.json": [
+    {"pointer": "/summary"},
+    {"pointer": "/read_status"},
+    {"pointer": "/coverage"},
+    {"pointer": "/meta", "value": {"generation": "g-691788", "stale": false, "complete": false, "indexed": 0, "skipped": 0, "failed": 0, "unresolved_edges": 0}, "before": "totals"},
+    {"pointer": "/payload", "from": {"changed": [], "impacted": [], "unmatched_files": [{"path": "src/chain.ts", "reason": "not_indexed"}], "risk": {"score": 0, "band": "low"}}, "to": {"changed": [], "impacted": {}, "unmatched_files": [{"path": "src/chain.ts", "reason": "not_indexed"}], "risk": {"score": 0, "band": "low"}}}
+  ],
+  "empty/impact.json": [
+    {"pointer": "/summary"},
+    {"pointer": "/read_status"},
+    {"pointer": "/coverage"},
+    {"pointer": "/meta", "value": {"generation": "g-bbdd3a", "stale": false, "complete": false, "indexed": 0, "skipped": 0, "failed": 0, "unresolved_edges": 0}, "before": "totals"},
+    {"pointer": "/payload", "from": {"changed": [], "impacted": [], "unmatched_files": [{"path": "src/chain.ts", "reason": "not_indexed"}], "risk": {"score": 0, "band": "low"}}, "to": {"changed": [], "impacted": {}, "unmatched_files": [{"path": "src/chain.ts", "reason": "not_indexed"}], "risk": {"score": 0, "band": "low"}}}
+  ],
+  "empty/impact.base.json": [
+    {"pointer": "/summary"},
+    {"pointer": "/read_status"},
+    {"pointer": "/coverage"},
+    {"pointer": "/meta", "value": {"generation": "g-bbdd3a", "stale": false, "complete": false, "indexed": 0, "skipped": 0, "failed": 0, "unresolved_edges": 0}, "before": "totals"},
+    {"pointer": "/payload", "from": {"changed": [], "impacted": [], "unmatched_files": [], "risk": {"score": 0, "band": "low"}}, "to": {"changed": [], "impacted": {}, "risk": {"score": 0, "band": "low"}}}
+  ],
+  "empty/impact.page.json": [
+    {"pointer": "/summary"},
+    {"pointer": "/read_status"},
+    {"pointer": "/coverage"},
+    {"pointer": "/meta", "value": {"generation": "g-bbdd3a", "stale": false, "complete": false, "indexed": 0, "skipped": 0, "failed": 0, "unresolved_edges": 0}, "before": "totals"},
+    {"pointer": "/payload", "from": {"changed": [], "impacted": [], "unmatched_files": [{"path": "src/chain.ts", "reason": "not_indexed"}], "risk": {"score": 0, "band": "low"}}, "to": {"changed": [], "impacted": {}, "unmatched_files": [{"path": "src/chain.ts", "reason": "not_indexed"}], "risk": {"score": 0, "band": "low"}}}
+  ],
+  "polyglot/impact.json": [
+    {"pointer": "/summary"},
+    {"pointer": "/read_status"},
+    {"pointer": "/coverage"},
+    {"pointer": "/meta", "value": {"generation": "g-4b56df", "stale": false, "complete": true, "indexed": 1, "skipped": 0, "failed": 0, "unresolved_edges": 1}, "before": "totals"},
+    {"pointer": "/payload", "from": {"changed": [{"path": "src/chain.ts", "state": "modified", "symbols": 5, "entry_point": false}], "impacted": [{"id": 19, "qn": "src/broken-import.ts::broken-import.ts", "kind": "file", "hop": 1, "via": "imports", "tier": "extracted", "tested": false}, {"id": 20, "qn": "src/broken-import.ts::usesGhost", "kind": "function", "hop": 1, "via": "calls", "tier": "extracted", "tested": false}, {"id": 26, "qn": "src/duplicate.ts::duplicate.ts", "kind": "file", "hop": 1, "via": "imports", "tier": "extracted", "tested": false}, {"id": 27, "qn": "src/duplicate.ts::parseInput", "kind": "function", "hop": 1, "via": "calls", "tier": "extracted", "tested": true}, {"id": 29, "qn": "src/legacy.js::legacy.js", "kind": "file", "hop": 1, "via": "imports", "tier": "extracted", "tested": false}, {"id": 30, "qn": "src/legacy.js::legacyEntry", "kind": "function", "hop": 1, "via": "calls", "tier": "extracted", "tested": false}, {"id": 65, "qn": "src/widget.tsx::widget.tsx", "kind": "file", "hop": 1, "via": "imports", "tier": "extracted", "tested": false}, {"id": 70, "qn": "src/widget.tsx::Widget", "kind": "function", "hop": 1, "via": "calls", "tier": "extracted", "tested": false}, {"id": 78, "qn": "tests/chain.test.ts::chain.test.ts", "kind": "file", "hop": 1, "via": "imports", "tier": "extracted", "tested": false}, {"id": 79, "qn": "tests/chain.test.ts::testAlpha", "kind": "test", "hop": 1, "via": "calls", "tier": "extracted", "tested": false}, {"id": 80, "qn": "tests/chain.test.ts::testParseInput", "kind": "test", "hop": 1, "via": "calls", "tier": "extracted", "tested": false}, {"id": 28, "qn": "src/duplicate.ts::encodeTwice", "kind": "function", "hop": 2, "via": "calls", "tier": "extracted", "tested": true}], "unmatched_files": [], "risk": {"score": 0.36, "band": "medium", "drivers": ["12 dependents sit inside the expanded radius", "the widest single impact is src/duplicate.ts::encodeTwice with 3 direct dependents (instability 0.50)", "the change reaches 1 symbols inside a dependency cycle", "5 changed symbols span 1 files", "2 changed symbols have no reachable test"]}, "unresolved": {"buckets": {"builtin_stdlib": 0, "external_package": 0, "internal_module": 0, "dynamic_property_call": 1, "receiver_type_unknown": 0, "ambiguous": 0}}}, "to": {"changed": [{"path": "src/chain.ts", "state": "modified", "symbols": 5, "entry_point": false}], "impacted": {"src/": {"broken-import.ts": [{"kind": "file", "via": "imports"}, {"name": "usesGhost"}], "duplicate.ts": [{"kind": "file", "via": "imports"}, {"name": "parseInput", "tested": true}, {"name": "encodeTwice", "hop": 2, "tested": true}], "legacy.js": [{"kind": "file", "via": "imports"}, {"name": "legacyEntry"}], "widget.tsx": [{"kind": "file", "via": "imports"}, {"name": "Widget"}]}, "tests/": {"chain.test.ts": [{"kind": "file", "via": "imports"}, {"name": "testAlpha", "kind": "test"}, {"name": "testParseInput", "kind": "test"}]}}, "risk": {"score": 0.36, "band": "medium", "drivers": {"dependents": 12, "widest": {"qn": "src/duplicate.ts::encodeTwice", "dependents": 3, "instability": 0.5}, "cycle": 1, "changed_symbols": 5, "changed_files": 1, "untested": 2}}, "unresolved": {"buckets": {"dynamic_property_call": 1}}}}
+  ],
+  "polyglot/impact.base.json": [
+    {"pointer": "/summary"},
+    {"pointer": "/read_status"},
+    {"pointer": "/coverage"},
+    {"pointer": "/meta", "value": {"generation": "g-4b56df", "stale": false, "complete": false, "indexed": 0, "skipped": 0, "failed": 0, "unresolved_edges": 0}, "before": "totals"},
+    {"pointer": "/payload", "from": {"changed": [], "impacted": [], "unmatched_files": [], "risk": {"score": 0, "band": "low"}}, "to": {"changed": [], "impacted": {}, "risk": {"score": 0, "band": "low"}}}
+  ],
+  "polyglot/impact.page.json": [
+    {"pointer": "/summary"},
+    {"pointer": "/read_status"},
+    {"pointer": "/coverage"},
+    {"pointer": "/meta", "value": {"generation": "g-4b56df", "stale": false, "complete": true, "indexed": 1, "skipped": 0, "failed": 0, "unresolved_edges": 1}, "before": "totals"},
+    {"pointer": "/payload", "from": {"changed": [{"path": "src/chain.ts", "state": "modified", "symbols": 5, "entry_point": false}], "impacted": [{"id": 19, "qn": "src/broken-import.ts::broken-import.ts", "kind": "file", "hop": 1, "via": "imports", "tier": "extracted", "tested": false}, {"id": 20, "qn": "src/broken-import.ts::usesGhost", "kind": "function", "hop": 1, "via": "calls", "tier": "extracted", "tested": false}, {"id": 26, "qn": "src/duplicate.ts::duplicate.ts", "kind": "file", "hop": 1, "via": "imports", "tier": "extracted", "tested": false}], "unmatched_files": [], "risk": {"score": 0.36, "band": "medium", "drivers": ["12 dependents sit inside the expanded radius", "the widest single impact is src/duplicate.ts::encodeTwice with 3 direct dependents (instability 0.50)", "the change reaches 1 symbols inside a dependency cycle", "5 changed symbols span 1 files", "2 changed symbols have no reachable test"]}, "unresolved": {"buckets": {"builtin_stdlib": 0, "external_package": 0, "internal_module": 0, "dynamic_property_call": 1, "receiver_type_unknown": 0, "ambiguous": 0}}}, "to": {"changed": [{"path": "src/chain.ts", "state": "modified", "symbols": 5, "entry_point": false}], "impacted": {"src/": {"broken-import.ts": [{"kind": "file", "via": "imports"}, {"name": "usesGhost"}], "duplicate.ts": [{"kind": "file", "via": "imports"}, {"name": "parseInput", "tested": true}, {"name": "encodeTwice", "hop": 2, "tested": true}], "legacy.js": [{"kind": "file", "via": "imports"}, {"name": "legacyEntry"}], "widget.tsx": [{"kind": "file", "via": "imports"}, {"name": "Widget"}]}, "tests/": {"chain.test.ts": [{"kind": "file", "via": "imports"}, {"name": "testAlpha", "kind": "test"}, {"name": "testParseInput", "kind": "test"}]}}, "risk": {"score": 0.36, "band": "medium", "drivers": {"dependents": 12, "widest": {"qn": "src/duplicate.ts::encodeTwice", "dependents": 3, "instability": 0.5}, "cycle": 1, "changed_symbols": 5, "changed_files": 1, "untested": 2}}, "unresolved": {"buckets": {"dynamic_property_call": 1}}}},
+    {"pointer": "/next"},
+    {"pointer": "/truncated", "from": true, "to": false},
+    {"pointer": "/truncation_reason"}
   ]
 }
