@@ -1,0 +1,9 @@
+# Constraint invariants
+
+- Runtime native Rust, CPU-only, offline. Jangan kirim atau rekam kueri, isi repo, atau vektor ke telemetry. Jalur BM25 tidak memuat model, mengunduh artefak, atau memicu indexing.
+- Hanya konfigurasi mesin tepercaya memilih profil untuk semua repo yang diproses mesin itu; konfigurasi repo tidak boleh menunjuk model. Bahasa profil bukan filter bahasa source code. Model yang hilang/rusak tidak boleh diam-diam diganti model penuh.
+- Pertahankan crate DAG. Encoder di sangkar-domain; SQL read dan konstanta meta di sangkar-store; SQL write/reuse lewat transaksi stage di sangkar-index/src/persist; worker mengatur publish; tool read-only; CLI composition root. Pakai node_vector yang sudah ada; tidak ada migrasi baru. Artefak model di luar arsip binary dan tidak dibundel oleh installer.
+- Pertahankan stage/seal/publish atomik. Identitas model, profil, format, versi input, dan dimensi harus cocok sebelum membaca vektor. Kegagalan di stage tidak boleh merusak graph live. File model diganti dengan restart daemon/MCP dan reindex sebelum menjadi aktif.
+- Pertahankan output BM25 default, sintaks FTS mentah, budget, arti total_relation, filter, dan pagination. Jangan campur skor BM25 mentah dengan cosine; urutan harus deterministik.
+- Lingkungan: Rust/Cargo 1.100.0 melalui HOME/.cargo/bin dan cc tersedia. Jalankan dari repo root memakai --manifest-path rust/Cargo.toml --locked -j 1. Unit/CI menggunakan fixture model sintetis serta DB sementara yang dibuat lewat migrasi lama. CLI memakai SANGKAR_HOME, repo dan data dir sementara, --no-register; jangan sentuh graph live, daemon live, atau registry milik pengguna.
+- Download input hanya saat persiapan terpisah; benchmark memakai source lokal yang dipin, fixture held-out yang sudah disetujui, dan output sementara. Catat OS/CPU/RAM. Preflight host, single-worker, low priority untuk pekerjaan berat. Maintainer push SHA kandidat; verifikasi Windows lewat CI, bukan cross-check Linux.

@@ -1,0 +1,21 @@
+{
+  "title": "Semantic search lokal dengan profil bahasa Model2Vec",
+  "created-at": "31-12-2026 05:07",
+  "updated-at": "31-12-2026 05:30",
+  "base-commit": "a2f71664322a7dd2fe66047f9832ad146599560e",
+  "files": {
+    "plan.objective.md": "plan.objective.md",
+    "plan.constraint_invariant.md": "plan.constraint_invariant.md",
+    "plan.approach.md": "plan.approach.md",
+    "plan.risk.md": "plan.risk.md",
+    "phase_0.json": "tasks/phase_0.json",
+    "phase_1.json": "tasks/phase_1.json",
+    "phase_2.json": "tasks/phase_2.json"
+  },
+  "change-log": {
+    "31-12-2026 05:07": "created",
+    "31-12-2026 05:15": "planned three verification gates for offline profiles, vector publishing and hybrid CLI/MCP search",
+    "31-12-2026 05:17": "mapped current full-row fast-index writes and pinned vector reuse and verification prerequisites",
+    "31-12-2026 05:30": "adjusted. Reason: plan audit (public inputs, crate conventions, release gates). Frozen: none. Reworked: phase_0, phase_1, phase_2. ID map: TASK-001–TASK-018 retained; TASK-019 added for pinned source inputs and maintainer approval. Backup: tasks.bak-20261231"
+  }
+}

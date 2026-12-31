@@ -1,0 +1,243 @@
+{
+  "phase": "phase_2",
+  "title": "Hybrid search",
+  "tasks": [
+    {
+      "id": "TASK-010",
+      "title": "Read bounded cosine candidates",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-store/src/read/mod.rs",
+        "rust/crates/sangkar-store/src/read/reader.rs",
+        "rust/crates/sangkar-store/src/read/semantic.rs",
+        "rust/crates/sangkar-store/tests/read_vectors.rs",
+        "rust/crates/sangkar-cli/src/dispatch.rs"
+      ],
+      "pre_request": [],
+      "details": {
+        "goal": "Expose a bounded exact cosine search through GraphReader and StoreReader.",
+        "contract": "GraphReader::semantic_identity(&self) -> Result<Option<String>, AppError> and read_node_cosine(&self, query: &[f32; 256], kind: Option<&str>, prefix: &str, limit: usize) -> Result<Vec<SemanticHit>, AppError>. Provide safe absent defaults for fakes; model identity lives in semantic_identity(), not a new GraphMeta field. SemanticHit supplies FtsHit-equivalent metadata without fabricated BM25 plus cosine. Use one cached streaming statement scoped before top-k to the same path/kind predicates as BM25 (not identical candidate counts: legacy BM25 applies them after the cap); no handler SQL, no per-node queries. Validate dim, format, finite L2 unit vectors and blob size; reject corrupt lane without partial ranking. Dot product on normalized vectors, bounded heap of ≤200, stable equal-score QN/ID order. No migration.",
+        "steps": [
+          "Implement scoped store reader and delegate across CLI StoreReader.",
+          "Compare top-k to exhaustive reference on an isolated temporary graph, including ties and a deep filtered candidate."
+        ],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-store --test read_vectors --test read_reader && cargo check --locked --manifest-path rust/Cargo.toml -j 1 -p sangkar-cli; done when exact match against reference, filter semantics, invalid bytes and forwarding pass."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-31T05:28:05Z"
+    },
+    {
+      "id": "TASK-011",
+      "title": "Fuse independent candidate lists",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-tools/src/search/mod.rs",
+        "rust/crates/sangkar-tools/src/search/hybrid.rs"
+      ],
+      "pre_request": [],
+      "details": {
+        "goal": "Make hybrid ranking deterministic and independently testable.",
+        "contract": "Implement pure fusion taking ranked lexical and cosine node IDs with exact-name evidence; rank by exact case-sensitive name first, sum of 1/(60+one-based rank) across available lanes, then qualified name and ID. Deduplicate within lane before ranking. Preserve both lane scores as optional evidence, never give BM25 to a cosine-only hit. Test disjoint candidates, absent lexical results, duplicate hits, tied rank, and exact hit priority. No storage, migration, or tool-to-tool imports.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-tools --lib search::hybrid; done when assertions pin union, RRF values and stable tie order and at least one named test runs."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-31T05:14:38Z"
+    },
+    {
+      "id": "TASK-012",
+      "title": "Expose hybrid through existing search",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-tools/src/search/manifest.rs",
+        "rust/crates/sangkar-tools/src/registry.rs",
+        "rust/crates/sangkar-tools/tests/search.rs",
+        "rust/crates/sangkar-cli/tests/support/tools_list.rs",
+        "rust/crates/sangkar-cli/tests/args_render.rs"
+      ],
+      "pre_request": [],
+      "details": {
+        "goal": "Add one optional mode argument on the shared CLI/MCP search contract.",
+        "contract": "SearchArgs and registry accept mode bm25 (default) or hybrid. CLI --mode hybrid and MCP mode: hybrid are the same request; preserve names, all prior arguments, and strict invalid-enum rejection. Use this exact search tool description (including punctuation and spaces): \"Find symbols or text in the indexed code. Uses keyword search (BM25) by default; use mode hybrid to combine keyword and semantic candidates, with BM25 fallback if semantic search is unavailable. Returns declarations with file:line; detail ranking adds available scores and in/out degree — not source. Use when you know roughly what it is called or can describe what it does.\" Use this exact search detail description: \"Set to ranking to include available BM25 and cosine scores, in/out degree, instability and health flags. Absent returns the compact answer without them.\". Update stale manifest comments. Update all SearchArgs literal consumers; cover contract before wiring ranking. In tools_list.rs overlay only search.description (assert original description matches capture), search.inputSchema.properties.mode, and search.inputSchema.properties.detail.description; preserve existing overlays. Hardcode expected literals independently of manifest and leave the frozen TypeScript capture untouched. No migration.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-tools --test search && cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-cli --test args_render --test mcp_surface --test dispatch; done when both surfaces expose the enum, reject invalid values and retain default BM25 behavior."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-31T05:30:35Z"
+    },
+    {
+      "id": "TASK-013",
+      "title": "Document offline setup",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "README.md",
+        "docs/my-product/DESIGN.md",
+        "docs/my-product/TOOLS-SPEC.md",
+        "docs/my-product/DATABASE.md",
+        "docs/my-product/INDEXING-PIPELINE.md"
+      ],
+      "pre_request": [
+        "TASK-014",
+        "TASK-015"
+      ],
+      "details": {
+        "goal": "Give users a reproducible offline setup and explain when results differ.",
+        "contract": "Update design from rerank-only to independent candidate fusion. Document opt-in config, en/id+en/all mapping, trusted manual artifact installation and validation, generation refresh and disabling, fallback, ranking disclosure, storage cost (1024 vector bytes per node plus SQLite), and restart/reindex steps. Include CLI and MCP examples for Indonesian non-lexical query. Preserve existing README headings, no performance claims without benchmark evidence. No migration. Use this exact search tool description (including punctuation and spaces): \"Find symbols or text in the indexed code. Uses keyword search (BM25) by default; use mode hybrid to combine keyword and semantic candidates, with BM25 fallback if semantic search is unavailable. Returns declarations with file:line; detail ranking adds available scores and in/out degree — not source. Use when you know roughly what it is called or can describe what it does.\" Set TOOLS-SPEC.md description to those exact words (Markdown wrapping only) and document mode plus ranking evidence. Correct DATABASE.md §3.1 and §3.6: embed_dim is written with embed_format/embed_model only when the vector set is present; DB vectors are F32 LE even though model weights are INT8. Use this exact search detail description in the parameter description contract: \"Set to ranking to include available BM25 and cosine scores, in/out degree, instability and health flags. Absent returns the compact answer without them.\".",
+        "steps": [],
+        "verify": "git diff --check; cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-cli --test dispatch the_registry_order_and_every_schema_match_the_recorded_tools_list_frame; cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-cli --test semantic_search. Compare the exact manifest text with rendered TOOLS-SPEC.md §5. Validate doc examples against the actual CLI/MCP surface and config fixture; TASK-018 replays the documented offline setup on the real artifact."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-31T05:30:35Z"
+    },
+    {
+      "id": "TASK-014",
+      "title": "Compose local hybrid retrieval",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-store/src/read/reader.rs",
+        "rust/crates/sangkar-cli/src/dispatch.rs",
+        "rust/crates/sangkar-tools/src/search/handler.rs",
+        "rust/crates/sangkar-tools/tests/search.rs"
+      ],
+      "pre_request": [
+        "TASK-010",
+        "TASK-011",
+        "TASK-012"
+      ],
+      "details": {
+        "goal": "Connect lazy local encoding, independent retrieval and fused pagination without changing old BM25 calls.",
+        "contract": "Inject query encoding via GraphReader::encode_semantic(&self, expected_identity: &str, text: &str) -> Option<[f32; 256]> (absent by default), implemented by the CLI StoreReader using trusted config. Use one lazy cached Model keyed by resolved directory per process, validating asset digests once per successful load; BM25 never initializes it. For explicit hybrid, match identity against the same store snapshot before encoding; invalid/missing model, corrupt vector set, or zero query vector falls back to BM25. Natural-language lexical lane escapes tokens and tolerates empty MATCH input without blocking cosine; fallback for explicit hybrid uses the same escaped input. Keep default raw FTS unchanged. Fuse after scope filtering; collapse duplicates before paging. Keep BM25 score only where present; optional cosine_score for detail=ranking on semantic hits. Use separate cursor hash for hybrid request plus effective ranking/model identity; old BM25 hash stays unchanged. Reuse generation, coverage, snippets-free fields and budget emitter; cap has lower-bound relation. No migration or telemetry content.",
+        "steps": [
+          "Wire the source for lazy query encoding and matching manifest identity.",
+          "Integrate two independent lanes with existing coverage and budget pipeline.",
+          "Add search regressions for no-overlap hit, fallback/zero vector and mode or generation cursor mismatch.",
+          "Add shared path/kind fixture assertions on both lanes: nested-prefix and kind mismatches are excluded; a cosine hit beyond the legacy FTS cap remains eligible without changing default BM25 behavior."
+        ],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-tools --test search && cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-cli --test dispatch --test mcp_surface; done when default goldens stay compatible, ranking evidence is not mixed, and a cursor cannot page into changed ranking."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-31T05:28:05Z"
+    },
+    {
+      "id": "TASK-015",
+      "title": "Prove portable hybrid parity",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-cli/tests/semantic_search.rs",
+        "rust/crates/sangkar-cli/tests/support/semantic_model.rs"
+      ],
+      "pre_request": [
+        "TASK-014"
+      ],
+      "details": {
+        "goal": "Exercise the same hybrid behavior over CLI and MCP using one synthetic model/index fixture.",
+        "contract": "Use a temporary local repo, isolated SANGKAR_HOME/data dir and --no-register. Assert default BM25 miss, explicit hybrid discovers the labeled symbol with no shared lexical tokens, CLI/MCP parity, profile change before reindex falls back then fresh graph enables hybrid, disabling/hiding assets regresses to valid BM25. Default tests stay portable and hermetic without real weights. Also add a separate ignored real_id_en_smoke test requiring absolute SANGKAR_BENCH_MODEL (real approved id+en profile) and SANGKAR_HELDOUT (pinned local serde-rs/json checkout). Copy only the approved benchmark source subset into temporary repo, index through actual CLI, and replay the frozen Indonesian smoke query via CLI and stdio MCP. Assert lexical miss for target, effective hybrid on both, target in top 10 and identical ordered QNs. Missing assets in this explicit run must fail, not skip. No Unix-only APIs, network or live daemon. No migration. Reuse fixture helper for capacity benchmark.",
+        "steps": [
+          "Build mini fixture from existing model format with cross-language tokens assigned nearby vectors.",
+          "Use the same config and DB to exercise both transport surfaces."
+        ],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-cli --test semantic_search; done when portable test can run offline in default workspace CI on Linux/Windows. Also confirm real_id_en_smoke is listed with -- --ignored --list; TASK-018 runs it against approved assets."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-31T05:28:33Z"
+    },
+    {
+      "id": "TASK-016",
+      "title": "Measure hybrid resource cost",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-cli/tests/semantic_perf.rs",
+        "docs/semantic-search/PERFORMANCE.md"
+      ],
+      "pre_request": [
+        "TASK-015"
+      ],
+      "details": {
+        "goal": "Measure cost at 10k and 100k vectors, separately from the hermetic pass/fail tests.",
+        "contract": "Provide a named ignored release-mode test semantic_perf, with absolute local artifact dir supplied via SANGKAR_BENCH_MODEL and temporary DB built from fixture symbols with deterministic unique paths. Use real id+en artifact, isolated temp home, report Linux CPU/OS/RAM, bytes, peak RSS increase vs BM25 baseline, p95 cold CLI (fresh process), p95 warm MCP (reused process), and full/fast indexing time and RSS. Include full scan and selective path/kind filter at 10k/100k; ≥30 timed reps per warm case after warmup. Do not add telemetry, new CI infra, or network. No migration. Measure ≥30 new CLI processes per case from spawn through decoded response with no process cache; report model-open p95 (including digest validation and tokenizer parse) separately from end-to-end cold p95, without changing integrity checks. Compare clean single-worker release build elapsed time and binary bytes with the pre-feature base commit using identical flags, host, toolchain, populated crate cache and separate clean target dirs. Record deltas including runtime-disabled build; no automatic threshold changes.",
+        "steps": [
+          "Record timing logic and isolate temp state from normal suite.",
+          "Document exact release commands, host, RSS method, cold model-open breakdown, clean build baseline and output format.",
+          "Document the real_id_en_smoke invocation with pinned inputs and expected CLI/MCP parity."
+        ],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-cli --test semantic_perf --no-run; heavy run with the local artifact dir and documented release command, only after preflight. Done when an operator can replay the scenarios and interpret the p95 and RSS outputs."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-31T05:28:33Z"
+    },
+    {
+      "id": "TASK-017",
+      "title": "Sync maintainer guidance",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        ".agents/prompts/project-layout.md",
+        ".agents/prompts/test-map.md",
+        ".agents/prompts/gaps-n-future-works.md",
+        "AGENTS.md"
+      ],
+      "pre_request": [
+        "TASK-013",
+        "TASK-014",
+        "TASK-015",
+        "TASK-016"
+      ],
+      "details": {
+        "goal": "Keep maintainer routes aligned with the landed modules and tests.",
+        "contract": "Record vector modules, crate placement, benchmark and test commands, and current plan state. Do not revise independently measured graph counts; explicitly record only measurements performed. No migration or runtime logic. Add docs/semantic-search/ to AGENTS.md Docs with links for provenance, prep, evaluation and performance. Inspect pre-existing gaps-n-future-works edits before editing; preserve unrelated changes and avoid duplicating the existing plan entry.",
+        "steps": [],
+        "verify": "git diff --check && git diff -- .agents/prompts/gaps-n-future-works.md; for f in INPUTS PROFILES BENCHMARK PERFORMANCE; do test -s \"docs/semantic-search/$f.md\" && grep -F \"semantic-search/$f.md\" AGENTS.md || exit 1; done; cargo test --locked --manifest-path rust/Cargo.toml -j 1 -p sangkar-cli --test semantic_search --test semantic_perf -- --list. Check actual test names against test-map.md and module paths against project-layout.md. Reject unmeasured census changes."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-31T05:28:33Z"
+    },
+    {
+      "id": "TASK-018",
+      "title": "Gate hybrid behavior and budget",
+      "agent": "verify",
+      "size": "M",
+      "files": [],
+      "pre_request": [
+        "TASK-010",
+        "TASK-011",
+        "TASK-012",
+        "TASK-013",
+        "TASK-014",
+        "TASK-015",
+        "TASK-016",
+        "TASK-017"
+      ],
+      "details": {
+        "goal": "Verify compatibility and decide whether hybrid is ready to hand off.",
+        "contract": "No live DB, registry, downloads, or migration. Use approved Phase 0 id+en profile and pinned held-out tree. Check CLI cold p95 including model verification and tokenizer load, warm MCP p95, peak RSS, build and binary deltas. At 100k vectors: warm p95 ≤150 ms and additional peak RSS ≤200 MiB. Document cold p95 separately, no invented pass limit. Missing assets, failed checks or missing CI evidence block completion. Request approval before target changes. No installer changes.",
+        "steps": [
+          "Run local definition of done in order on Linux, plus targeted mode checks, with single-worker low-priority commands after preflight; split suites if required without dropping any.",
+          "Replay README setup, profile selection, CLI/MCP examples and fallback in temporary home/graph. Compare docs, manifest and overlay literal byte-for-byte after joining Markdown line wraps. Check DATABASE.md §3.1/§3.6 and AGENTS.md links.",
+          "Run real_id_en_smoke; retain artifact/fixture hashes and ordered QNs for both CLI and MCP.",
+          "Run PERFORMANCE.md scenarios sequentially on approved host, recording cold and warm p95, RSS, build time and binary footprint vs base.",
+          "Hand off candidate SHA to maintainer for push. Require .github/workflows/ci.yml linux and windows checks green for that same SHA, including the non-ignored portable semantic_search fixture. Record run URLs and SHA in progress; no agent push or local cross-check in place of CI."
+        ],
+        "verify": "cargo fmt --manifest-path rust/Cargo.toml --all --check && cargo clippy --manifest-path rust/Cargo.toml --locked -j 1 --workspace --all-targets -- -D warnings && cargo test --manifest-path rust/Cargo.toml --locked -j 1 --workspace -- --test-threads=1 && cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-cli --test goldens -- --test-threads=1 && sh -n install.sh. Then cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-cli --test semantic_search --test goldens --test mcp_surface && cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-tools --test search && cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-boundary. With PROFILE_DIR from PROFILES.md and HELDOUT_DIR from INPUTS.md, run SANGKAR_BENCH_MODEL=\"$PROFILE_DIR\" SANGKAR_HELDOUT=\"$HELDOUT_DIR\" cargo test --manifest-path rust/Cargo.toml --release --locked -j 1 -p sangkar-cli --test semantic_search real_id_en_smoke -- --ignored --exact --test-threads=1. Require 1 passed, not filtered/ignored. Run release benchmark per docs/semantic-search/PERFORMANCE.md and attach metrics, docs check and both CI job URLs. Pending CI is not success."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-31T05:30:35Z"
+    }
+  ],
+  "updated_at": "2026-12-31T05:30:35Z"
+}

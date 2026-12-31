@@ -1,0 +1,124 @@
+{
+  "phase": "phase_1",
+  "title": "Vector generations",
+  "tasks": [
+    {
+      "id": "TASK-005",
+      "title": "Resolve machine profile",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-core/src/global_config.rs",
+        "rust/crates/sangkar-core/src/config.rs",
+        "rust/crates/sangkar-core/tests/config_registry.rs",
+        "rust/crates/sangkar-core/tests/settings_pidlock.rs"
+      ],
+      "pre_request": [],
+      "details": {
+        "goal": "Resolve an optional machine-only local model directory.",
+        "contract": "Add SemanticProfile to global config and resolved AppConfig. No semantic_search key = disabled; {} = id+en; languages [\"en\"] = en, [\"id\"] or [\"id\",\"en\"] in either order = id+en; [\"all\"] = all. Refuse invalid selections in this section to disabled with a sanitized reason without breaking other config. AppConfig exposes semantic_model_dir(&self) -> Option<PathBuf> resolving <home>/models/<profile>; with_repo keeps selection. Profile names are closed and no arbitrary paths are accepted. Global default file stays unchanged. No migration.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-core --test config_registry --test settings_pidlock; done when absence, default, selection, invalid input, and repo override isolation are tested."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-31T05:16:32Z"
+    },
+    {
+      "id": "TASK-006",
+      "title": "Persist vector sets in index stage",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-index/src/persist/mod.rs",
+        "rust/crates/sangkar-index/src/persist/vectors.rs",
+        "rust/crates/sangkar-index/tests/vector_storage.rs",
+        "rust/crates/sangkar-store/src/schema.rs"
+      ],
+      "pre_request": [],
+      "details": {
+        "goal": "Provide stage-transaction helpers for vector persistence, including exact input reuse across node rewrites.",
+        "contract": "Keep only vector metadata key constants in sangkar-store/src/schema.rs. Put all writer and staged-reuse SQL in sangkar-index/src/persist/vectors.rs, using Transaction re-exported by sangkar-store. Provide bounded node scan by ID, upsert, clear/read/write for meta.embed_dim, embed_format (f32le-l2-v1), and embed_model; expose bounded helpers to preserve old (QN, exact encoder input, vec) in temp stage storage before replacements and recover candidates for new rows by both QN and input without assuming row ID stability. Avoid ambiguous reuse on duplicate QNs with differing input; cap batch memory, use prepared statements. Keep 1024-byte normalized F32 LE validation, absent incomplete identity, and existing FK cascade. No connection opens, commits, migrations, or persisted encoder inputs in the live DB.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-index --test vector_storage; done when invalid vectors are rejected, bounded reuse works across node-ID changes only for identical input, stale metadata is absent and FK deletion removes vectors."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-31T05:27:44Z"
+    },
+    {
+      "id": "TASK-007",
+      "title": "Publish vector generations",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-index/src/worker.rs",
+        "rust/crates/sangkar-index/tests/worker.rs",
+        "rust/crates/sangkar-index/src/persist/finalize.rs"
+      ],
+      "pre_request": [
+        "TASK-005",
+        "TASK-006"
+      ],
+      "details": {
+        "goal": "Publish vectors alongside graph changes and refresh them when no source changed.",
+        "contract": "Add a worker entry taking an optional trusted local model path while preserving existing WorkerOptions/run_worker defaults. Load Model offline. If config is off or model invalid/missing, clear stale vectors/identity at the next successful publish. Compare desired and staged identity before fast no-op. On full or changed identity, encode all nodes once. Existing fast index parses and replaces all units on a source change; with unchanged identity, call the transaction-scoped TASK-006 staged-reuse helpers to keep vectors by QN and identical encoder input across row rewrites, never assume IDs survive. Own worker orchestration, not helper SQL. A model-only publish preserves graph rows/IDs and copies source base_commit, worktree_dirty and indexed timestamp, but assigns a new generation ID and updates any generation-bound derived metadata before existing seal/rename. Failure discards the stage. No migration, source body or telemetry content.",
+        "steps": [
+          "Thread the validated model and vector-set change into the worker plan.",
+          "Call the TASK-006 bounded reuse helpers around source row replacement.",
+          "Add a model-only publish path preserving prior source freshness.",
+          "Extend worker coverage for profile changes, deletions, reuse when row IDs shift, and stage failure."
+        ],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-index --test worker --test census; done when missing/disabled payload remains BM25-capable, model change produces new id without source reparse, deletions cascade, and an injected stage error leaves live graph untouched."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-31T05:27:44Z"
+    },
+    {
+      "id": "TASK-008",
+      "title": "Pass profile to worker",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-cli/src/dispatch.rs",
+        "rust/crates/sangkar-cli/tests/index_gate.rs"
+      ],
+      "pre_request": [
+        "TASK-007"
+      ],
+      "details": {
+        "goal": "Make every actual CLI/manual/watch indexing process get its trusted model selection.",
+        "contract": "Pass AppConfig::semantic_model_dir() to the optional-model worker entry in run_worker_verb. Keep inherited machine home, worker argv/exit/telemetry contract and no-register behavior. No direct Model loading in index gate or tool read path; ensure daemon scheduler already spawns same worker verb. No migration.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-cli --test index_gate --test dispatch; done when existing index gating behavior passes and an isolated worker launch uses the configured profile without registering or downloading."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-31T05:13:37Z"
+    },
+    {
+      "id": "TASK-009",
+      "title": "Gate atomic vector indexing",
+      "agent": "verify",
+      "size": "S",
+      "files": [],
+      "pre_request": [
+        "TASK-005",
+        "TASK-006",
+        "TASK-007",
+        "TASK-008"
+      ],
+      "details": {
+        "goal": "Verify the staged graph remains compatible with and without model data.",
+        "contract": "All assertions use ephemeral graph/fixture model. Preserve baseline graph goldens, repo/worktree isolation, no-op with no config change, and no half-written/mixed identity across readers. Do not force a live rebuild or edit any migrations.",
+        "steps": [],
+        "verify": "First run cargo clippy --manifest-path rust/Cargo.toml --locked -j 1 --workspace --all-targets -- -D warnings. Then cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-boundary && cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-core --test config_registry --test settings_pidlock && cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-index --test vector_storage && cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-index --test worker --test persist_finalize && cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-cli --test index_gate --test goldens. Run serial after preflight, each command capped. Done when all named checks pass."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-31T05:27:44Z"
+    }
+  ],
+  "updated_at": "2026-12-31T05:27:44Z"
+}

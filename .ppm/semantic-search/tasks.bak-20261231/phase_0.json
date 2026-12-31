@@ -1,0 +1,110 @@
+{
+  "phase": "phase_0",
+  "title": "Proof of fit",
+  "tasks": [
+    {
+      "id": "TASK-001",
+      "title": "Implement local static encoder",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-domain/Cargo.toml",
+        "rust/Cargo.lock",
+        "rust/crates/sangkar-domain/src/lib.rs",
+        "rust/crates/sangkar-domain/src/semantic/",
+        "rust/crates/sangkar-domain/tests/semantic_embedding.rs"
+      ],
+      "pre_request": [],
+      "details": {
+        "goal": "Encode text with the original multilingual tokenizer and a local static model.",
+        "contract": "Expose semantic::{Model, Vector, symbol_text}. Model::open(dir: &Path) validates version-1 manifest and asset digests; Model::identity(&self) -> &str; Model::encode(&self, text: &str) -> Option<Vector>; Vector = [f32; 256]. Assets: tokenizer.json, weights.safetensors (embeddings I8 [retained,256], scale F32 [retained], token_ids I32 [retained] strictly ascending); manifest.json specifies model/revision/profile, dimension, input version and SHA-256 per asset; stable identity is hash of manifest bytes. For trusted phase-0 F32 baseline only, load embeddings F32 [original_vocab,256] outside the runtime artifact path. Keep original normalizer/pretokenizer; drop UNK/PAD and trimmed IDs, mean pool dequantized rows, L2-normalize and reject empty, non-finite, and zero. Cap input at 4096 UTF-8 bytes and 256 emitted token IDs. symbol_text(name, qn, signature, docstring) splits identifier and keeps original name/qualified name and optional text. Use native tokenizers with a pure Rust regex backend and safetensors; no inference engine, no new sangkar-* dependency. No migration.",
+        "steps": [
+          "Pin and lock only native dependencies needed by the encoder.",
+          "Cover full and remapped encoding against a tiny local tokenizer/weights fixture.",
+          "Separate numeric and file-format tests from any real artifact."
+        ],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-domain --test semantic_embedding; done when dimensions, normalization, invalid assets, and dropped-ID behavior are tested."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-31T05:12:31Z"
+    },
+    {
+      "id": "TASK-002",
+      "title": "Prepare reproducible INT8 profiles",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-domain/examples/semantic_prepare.rs",
+        "rust/crates/sangkar-domain/tests/semantic_prepare.rs",
+        "docs/semantic-search/PROFILES.md"
+      ],
+      "pre_request": [
+        "TASK-001"
+      ],
+      "details": {
+        "goal": "Turn a local pinned upstream snapshot into offline profile artifacts.",
+        "contract": "Input upstream potion-multilingual-128M revision 73908c3438cf03b6a01bcb9611d62b23d0726f08. Accept separate local en/id/code corpora. Rank each group by frequency with token-ID tie-break; union per-group quotas, special IDs and token IDs from basic ASCII/code seeds; en includes code, id+en includes all three, all retains all original rows. Keep tokenizer bytes exactly. Quantize per-row via max(abs)/127 and signed round, with defined zero row handling. Deterministic manifest/assets as consumed by Model::open; no source or corpus text shipped in model output. Refuse bad inputs and do not overwrite an existing artifact. Document source and applicable redistribution/license conditions; no network in prep or tests. No migration.",
+        "steps": [
+          "Verify revision and source artifact digest against documented inputs.",
+          "Write reproducible prep in a Cargo example using the encoder format.",
+          "Check repeated prep produces identical digests and reopens in Model."
+        ],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-domain --test semantic_prepare; done when en, id+en and all round-trip from fixture, and docs show exact offline prep commands."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-31T05:12:31Z"
+    },
+    {
+      "id": "TASK-003",
+      "title": "Measure retrieval quality",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-domain/examples/semantic_quality.rs",
+        "rust/crates/sangkar-domain/tests/semantic_quality.rs",
+        "rust/tests/fixtures/semantic-search/",
+        "docs/semantic-search/BENCHMARK.md"
+      ],
+      "pre_request": [
+        "TASK-001"
+      ],
+      "details": {
+        "goal": "Compare lexical, full F32, full INT8 and trimmed model retrieval on a labeled code-search set.",
+        "contract": "Freeze a held-out corpus of symbols with queries and relevant QNs. At least 20 exact, 20 paraphrase, 20 Indonesian-to-English with no FTS5 hit for the labeled target; keep selection/trimming corpora separate. Report Recall@10 per group and artifact bytes incl. tokenizer. Compare F32 and profiles under identical search input and normalized scoring. Full F32 is benchmark-only. Include reproducible commands and source/license references. Do not tune on held-out queries; no network or live graph. No migration.",
+        "steps": [
+          "Create labeled fixture and verify no lexical hit for the cross-lingual target set.",
+          "Add a deterministic model-evaluation example and machine-readable results.",
+          "Document the isolated input directory conventions and model preparation commands."
+        ],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-domain --test semantic_quality; done when fixture validation and grading work offline, with release benchmark invocation documented."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-31T05:12:57Z"
+    },
+    {
+      "id": "TASK-004",
+      "title": "Gate default profile",
+      "agent": "verify",
+      "size": "S",
+      "files": [],
+      "pre_request": [
+        "TASK-001",
+        "TASK-002",
+        "TASK-003"
+      ],
+      "details": {
+        "goal": "Prove id+en reduces weight size without losing needed cross-language recall.",
+        "contract": "Read pinned local upstream source, profile-selection corpora and held-out fixture only. Gate candidates: id+en total artifacts ≤80,000,000 bytes, Recall@10 down ≤5 percentage points vs full F32 per group, cross-language no-overlap Recall@10 ≥80%. These are proposed thresholds; record CPU/OS/RAM, input provenance, sizes, peak RSS and Recall@10 per group for BM25, full F32, all INT8, en and id+en. No external service, network or live graph. Missing approved data or gate failure blocks phase 1; report evidence and request user decision rather than lowering thresholds.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -j 1 -p sangkar-domain --test semantic_embedding --test semantic_prepare --test semantic_quality. Run the release commands in docs/semantic-search/PROFILES.md and docs/semantic-search/BENCHMARK.md against the pinned snapshot in a temporary directory, serial and low priority after preflight. Done only with gate evidence and replayable input digests."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-31T05:12:57Z"
+    }
+  ],
+  "updated_at": "2026-12-31T05:12:57Z"
+}

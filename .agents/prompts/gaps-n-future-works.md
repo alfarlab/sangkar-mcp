@@ -4,6 +4,9 @@ Plan state and the open work. Entry point: [`AGENTS.md`](../../AGENTS.md).
 
 ## Current state and known gaps
 
+[Semantic search](../../.ppm/semantic-search/plan.objective.md) is planned, not shipped. The first gate
+compares trimmed Indonesian/English Model2Vec profiles with the full multilingual model before indexing changes.
+
 `Sangkar WebUI` phase 1 is complete (11/11): standalone project API and frontend pages are wired.
 The gate passed 1,075 Rust workspace tests (one ignored), 23 frontend tests and the Vite build.
 `Sangkar WebUI` phase 2 is complete (14/14): the daemon hosts the dashboard on loopback and `sangkar telemetry` is retired. End-to-end browser verification is the 11-spec Playwright suite in `webui/e2e/dashboard.spec.js`, run by `ci.yml` (including the hostile-markup escape regression).
