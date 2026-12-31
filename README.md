@@ -113,7 +113,7 @@ schtasks /Query /TN Sangkar
 sangkar daemon status
 ```
 
-`0.14.0-beta.1` is the version this tag ships: it lives in `rust/Cargo.toml` under
+`0.15.0-beta.1` is the version this tag ships: it lives in `rust/Cargo.toml` under
 `[workspace.package]`, and the binary reports it during MCP initialization. Pin a release through the
 installer's version flag — `--version`, or `-Version` on Windows; the CLI has no flag that prints a
 version.
@@ -301,8 +301,19 @@ event. The text part of a `tools/call` result is the same envelope the CLI print
 
 Every answer has the same shape — `status`, `summary`, `read_status`, `coverage`, `totals`, `truncated`,
 `truncation_reason`, `next`, then the tool's `payload` — though `truncation_reason`, `next` and `payload`
-are absent when null and `coverage.not_indexed` is absent when empty. `index` has `coverage: null`; find
-run counts in `payload.files` and use `status` for graph coverage.
+are absent when null and `coverage.not_indexed` is absent when empty. On the CLI/MCP wire only, `impact`
+folds `summary`, `read_status` and `coverage` into one `meta` object after `status`; the typed envelope
+and the webui API keep them. `index` has `coverage: null`; find run counts in `payload.files` and use
+`status` for graph coverage.
+
+**Breaking changes in `0.15.0-beta.1`:** `impact`'s CLI/MCP wire envelope carries `meta` in place of
+`summary`, `read_status` and `coverage`; its `payload.impacted` is grouped by directory then file
+basename, with rows omitting `id` and default fields (`kind: "function"`, `hop: 1`, `via: "calls"`,
+`tier: "extracted"`, `tested: false`); `risk.drivers` is a compact object; `unmatched_files` is omitted
+when empty and zero `unresolved.buckets` are omitted. `summary` `scope: "repo"` publishes no
+`payload.not_indexed` (use `coverage.not_indexed`, `coverage.skipped` and `totals.not_indexed_total`),
+and a truncated repo answer mints no `next`. See [TOOLS-SPEC.md](docs/my-product/TOOLS-SPEC.md) for the
+exact contracts.
 
 **Breaking changes in `0.14.0-beta.1`:** cursor tokens are compact signed binary tokens (about 35
 characters unbound, 45 with a repository bound) and earlier tokens are refused `cursor_invalid`; a
