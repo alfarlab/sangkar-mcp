@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.15.0-beta.1] — 2026-12-31
+
+**Breaking changes:**
+
+- **Compact `impact` wire envelope.** On the CLI/MCP wire only, `impact` replaces `summary`,
+  `read_status` and `coverage` with one `meta` object placed after `status`, carrying `generation`,
+  `stale`, `stale_reason` (when present), `complete`, `indexed`, `skipped`, `failed` and
+  `unresolved_edges`; the typed envelope and the webui API keep the typed shape.
+- **Grouped `impact` payload.** `payload.impacted` nests directory key → file basename → rows; rows
+  omit `id` and default fields (`kind: "function"`, `hop: 1`, `via: "calls"`, `tier: "extracted"`,
+  `tested: false`); `unmatched_files` is omitted when empty; zero `unresolved.buckets` are omitted;
+  and `risk.drivers` is a compact object of the facts the score reads.
+- **`summary` repo scope drops `payload.not_indexed` and mints no cursor.** `coverage.not_indexed`,
+  `coverage.skipped` and `totals.not_indexed_total` still carry the skip facts; every repo list is
+  bounded, so a budget cut reports `truncated: true` and `truncation_reason: "budget"` with no `next`.
+
+**Fixes:**
+
+- **Health read.** `CYCLES_SQL` marks the ranked cycle list `MATERIALIZED`, so `summary` with
+  `detail: "health"` evaluates the ranking once instead of repeating it for every joined node.
+
 ## [0.14.0-beta.1] — 2026-12-24
 
 **Breaking changes:**
@@ -106,6 +127,7 @@
 
 See the [client migration guide](docs/my-product/TOOLS-SPEC.md#0-consumer-migration-compact-output-cutover) for field mappings. To roll back, reinstall `0.7.0-beta.4` using `sh install.sh --version 0.7.0-beta.4`. No database migration is needed.
 
+[0.15.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.15.0-beta.1
 [0.14.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.14.0-beta.1
 [0.13.0-beta.3]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.13.0-beta.3
 [0.13.0-beta.2]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.13.0-beta.2
